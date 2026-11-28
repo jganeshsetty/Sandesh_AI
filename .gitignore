@@ -18,6 +18,7 @@ dist/
 
 # Large model files / weights (>100MB cannot be pushed to standard git without LFS)
 backend/models/sandesh_nlp.onnx
+*.db
 *.zip
 *.tar.gz
 

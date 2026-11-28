@@ -4,7 +4,8 @@ export const metadata = {
   title: "Sandesh AI - Voice-First Assistant for India",
   description: "When you can't pick up, let your voice assistant speak. Autonomous triage, Indic multi-language translation, and calendar scheduling.",
   icons: {
-    icon: "/favicon.ico",
+    icon: "/logo.jpg",
+    apple: "/logo.jpg",
   },
 };
 

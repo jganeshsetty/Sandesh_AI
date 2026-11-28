@@ -1,63 +1,208 @@
 "use client";
 
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { getApiBase } from "@/lib/api";
 
 export default function Header() {
   const pathname = usePathname();
+  const isLanding = pathname === "/";
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
 
-  const navLinks = [
-    { href: "/", label: "How it works" },
-    { href: "/dashboard", label: "Dashboard" },
-    { href: "/call-history", label: "Call History" },
-    { href: "/setup", label: "Setup" },
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (isLanding) return;
+    let active = true;
+    const fetchUnread = async () => {
+      try {
+        const res = await fetch(`${getApiBase()}/api/notifications`);
+        if (res.ok && active) {
+          const data = await res.json();
+          setUnreadCount(data.unread_count || 0);
+        }
+      } catch {
+        // Silent fallback
+      }
+    };
+    fetchUnread();
+    const interval = setInterval(fetchUnread, 10000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [pathname, isLanding]);
+
+  const landingLinks = [
+    { href: "#project-info", label: "Project Info" },
+    { href: "#features", label: "Features" },
+    { href: "#how-it-works", label: "How It Works" },
+    { href: "#how-to-setup", label: "How to Setup" },
+    { href: "#how-to-use", label: "How to Use" },
+    { href: "#faq", label: "FAQ" },
   ];
 
+  const appLinks = [
+    { href: "/main", label: "Main Hub" },
+    { href: "/setup", label: "Setup Link" },
+    { href: "/dashboard", label: "Call / Schedule" },
+    { href: "/call-history", label: "Call History" },
+    { href: "/notifications", label: "Notifications", badge: unreadCount },
+  ];
+
+  const handleSmoothScroll = (e: React.MouseEvent<HTMLAnchorElement>, href: string) => {
+    if (!href.startsWith("#")) return;
+    e.preventDefault();
+    const id = href.slice(1);
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      window.history.replaceState(null, "", href);
+    }
+    setMobileMenuOpen(false);
+  };
+
   return (
-    <header className="fixed top-0 left-0 w-full z-50 bg-surface/90 backdrop-blur-md shadow-[0_1px_8px_rgba(0,0,0,0.04)] border-b border-[#F0EDEC]">
-      <div className="h-20 max-w-[1240px] mx-auto px-6 md:px-12 flex items-center justify-between">
-        <Link className="flex items-center gap-3 group" href="/">
-          <div className="w-9 h-9 rounded-full bg-primary-container flex items-center justify-center text-white font-serif font-bold text-lg shadow-[2px_2px_0px_#141414]">
-            सं
-          </div>
-          <span className="font-headline-md text-headline-md font-bold tracking-tight text-on-surface group-hover:text-primary transition-colors">
+    <header className="fixed top-0 left-0 w-full z-50 bg-surface/95 backdrop-blur-md shadow-[0_1px_8px_rgba(0,0,0,0.04)] border-b border-[#F0EDEC]">
+      <div className="h-16 sm:h-20 max-w-[1240px] mx-auto px-4 sm:px-6 md:px-12 flex items-center justify-between gap-3">
+        {/* Brand with Project Logo */}
+        <Link className="flex items-center gap-2.5 sm:gap-3 group shrink-0" href="/">
+          <img
+            src="/logo.jpg"
+            alt="Sandesh AI Logo"
+            className="w-10 h-10 rounded-full object-cover border-2 border-on-surface shadow-[2px_2px_0px_#141414] group-hover:scale-105 transition-transform"
+          />
+          <span className="font-headline-md text-[22px] sm:text-headline-md font-bold tracking-tight text-on-surface group-hover:text-primary transition-colors">
             Sandesh AI
           </span>
         </Link>
-        <nav className="hidden md:flex items-center gap-8">
-          {navLinks.map((item) => {
-            const isActive = pathname === item.href;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`font-label-md text-label-md transition-colors ${
-                  isActive
-                    ? "text-on-surface font-semibold border-b-2 border-primary-container pb-0.5"
-                    : "text-on-surface-variant hover:text-on-surface"
-                }`}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
+
+        {/* Desktop Nav */}
+        <nav className="hidden lg:flex items-center gap-5 xl:gap-7">
+          {isLanding
+            ? landingLinks.map((item) => (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  onClick={(e) => handleSmoothScroll(e, item.href)}
+                  className="font-label-md text-label-md text-on-surface-variant hover:text-primary transition-colors py-1 cursor-pointer"
+                >
+                  {item.label}
+                </a>
+              ))
+            : appLinks.map((item) => {
+                const isActive = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`relative inline-flex items-center gap-1.5 font-label-md text-label-md transition-colors py-1 ${
+                      isActive
+                        ? "text-on-surface font-semibold border-b-2 border-primary-container"
+                        : "text-on-surface-variant hover:text-on-surface"
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {typeof item.badge === "number" && item.badge > 0 && (
+                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-primary-container text-white text-[11px] font-bold inline-flex items-center justify-center">
+                        {item.badge}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
         </nav>
-        <div className="flex items-center gap-5">
-          <Link
-            href="/setup"
-            className="inline-flex items-center justify-center font-label-md text-label-md px-6 py-2.5 rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] hover:shadow-[1px_1px_0px_#141414] hover:translate-x-[1px] hover:translate-y-[1px] active:shadow-none active:translate-x-[2px] active:translate-y-[2px] transition-all"
+
+        {/* Right Actions + Mobile Toggle */}
+        <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
+          {!isLanding ? (
+            <>
+              <Link
+                href="/notifications"
+                className="lg:hidden relative w-11 h-11 rounded-full bg-surface-container-lowest border border-[#E6E6E2] flex items-center justify-center text-on-surface hover:bg-surface-container-low transition-colors"
+                aria-label="Notifications"
+              >
+                <span className="material-symbols-outlined text-[22px]">notifications</span>
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-primary-container text-white text-[10px] font-bold flex items-center justify-center border border-white">
+                    {unreadCount}
+                  </span>
+                )}
+              </Link>
+              <Link
+                href="/main"
+                className="hidden sm:inline-flex items-center justify-center font-label-md text-label-md px-5 py-2.5 min-h-[44px] rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] hover:shadow-[1px_1px_0px_#141414] hover:translate-x-[1px] hover:translate-y-[1px] active:shadow-none transition-all"
+              >
+                Workspace →
+              </Link>
+            </>
+          ) : (
+            <a
+              href="#enter-options"
+              onClick={(e) => handleSmoothScroll(e, "#enter-options")}
+              className="hidden sm:inline-flex items-center justify-center font-label-md text-label-md px-5 py-2.5 min-h-[44px] rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] hover:shadow-[1px_1px_0px_#141414] hover:translate-x-[1px] hover:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+            >
+              Get Started ↓
+            </a>
+          )}
+
+          {/* Hamburger Button (Mobile & Tablet) */}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            className="lg:hidden w-11 h-11 rounded-full bg-surface-container-lowest border-2 border-on-surface shadow-[2px_2px_0px_#141414] flex items-center justify-center text-on-surface active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+            aria-label="Toggle Navigation Menu"
+            aria-expanded={mobileMenuOpen}
           >
-            Get Started →
-          </Link>
-          <Link
-            href="/dashboard"
-            className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-white hover:opacity-90 transition-opacity"
-            title="Profile Dashboard"
-          >
-            <span className="material-symbols-outlined text-[18px]">person</span>
-          </Link>
+            <span className="material-symbols-outlined text-[24px]">
+              {mobileMenuOpen ? "close" : "menu"}
+            </span>
+          </button>
         </div>
       </div>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="lg:hidden bg-surface border-t border-[#E6E6E2] shadow-lg px-4 py-4 space-y-2">
+          {isLanding
+            ? landingLinks.map((item) => (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  onClick={(e) => handleSmoothScroll(e, item.href)}
+                  className="flex items-center justify-between w-full px-4 py-3 min-h-[48px] rounded-2xl font-label-md text-on-surface hover:bg-surface-container-low transition-colors"
+                >
+                  <span>{item.label}</span>
+                  <span className="material-symbols-outlined text-[18px] text-secondary">south</span>
+                </a>
+              ))
+            : appLinks.map((item) => {
+                const isActive = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`flex items-center justify-between w-full px-4 py-3 min-h-[48px] rounded-2xl font-label-md transition-colors ${
+                      isActive
+                        ? "bg-[#FFF2EC] text-primary font-bold border border-primary-container/30"
+                        : "text-on-surface hover:bg-surface-container-low"
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {typeof item.badge === "number" && item.badge > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-white text-xs font-bold">
+                        {item.badge} new
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+        </div>
+      )}
     </header>
   );
 }

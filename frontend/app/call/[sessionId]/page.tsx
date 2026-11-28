@@ -1,30 +1,60 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
+import { getApiBase } from "@/lib/api";
+
+interface Turn {
+  sender: "Caller" | "Assistant";
+  text: string;
+}
+
+const LANG_CODES: Record<string, string> = {
+  "English": "en-IN",
+  "Kannada": "kn-IN",
+  "Hindi": "hi-IN",
+  "Tamil": "ta-IN",
+  "Telugu": "te-IN",
+};
 
 export default function CallPage({
   params,
 }: {
   params: { sessionId: string };
 }) {
+  const searchParams = useSearchParams();
+  const ownerName = searchParams.get("owner") || "Ganesh";
+  const callType = searchParams.get("type") === "outbound" || params.sessionId.startsWith("out-") ? "outbound" : "inbound";
   const sessionId = params.sessionId || "live-session";
-  const [seconds, setSeconds] = useState(48);
+
+  const [seconds, setSeconds] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [isSpeaker, setIsSpeaker] = useState(true);
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [callerLang, setCallerLang] = useState("English");
   const [showNotes, setShowNotes] = useState(false);
   const [noteText, setNoteText] = useState("");
   const [notesSaved, setNotesSaved] = useState(false);
   const [callEnded, setCallEnded] = useState(false);
 
-  // Live dialogue state
-  const [callerUtterance, setCallerUtterance] = useState("“Gate hattira parcel ide, urgent.”");
-  const [assistantReply, setAssistantReply] = useState("“Got it — alerting Ganesh immediately.”");
+  const [turns, setTurns] = useState<Turn[]>([
+    {
+      sender: "Assistant",
+      text: `Namaste! You have reached ${ownerName}’s Sandesh AI assistant. How can I help you right now?`,
+    },
+  ]);
+  const [detectedTag, setDetectedTag] = useState("General");
   const [inputText, setInputText] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
 
+  const recognitionRef = useRef<any>(null);
+  const transcriptEndRef = useRef<HTMLDivElement>(null);
+
+  // Call timer
   useEffect(() => {
     if (callEnded) return;
     const interval = setInterval(() => {
@@ -33,23 +63,90 @@ export default function CallPage({
     return () => clearInterval(interval);
   }, [callEnded]);
 
+  // Greet caller aloud on mount
+  useEffect(() => {
+    speakText(turns[0].text, "English");
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [turns]);
+
   const formatTime = (totalSec: number) => {
     const mins = String(Math.floor(totalSec / 60)).padStart(2, "0");
     const secs = String(totalSec % 60).padStart(2, "0");
     return `${mins}:${secs}`;
   };
 
-  const handleSpeakOrSend = async (customPrompt?: string) => {
-    const textToSend = customPrompt || inputText;
-    if (!textToSend.trim() || isProcessing) return;
+  const speakText = (text: string, langLabel: string) => {
+    if (!isSpeaker || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const clean = text.replace(/^\[[A-Z]+\]\s*/, "");
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = LANG_CODES[langLabel] || "en-IN";
+    utter.rate = 1.04;
+    utter.onstart = () => setIsSpeaking(true);
+    utter.onend = () => setIsSpeaking(false);
+    utter.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.speak(utter);
+  };
 
-    setCallerUtterance(`“${textToSend}”`);
+  const toggleMicListen = () => {
+    if (isMuted || callEnded) return;
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      alert("Speech Recognition is not available in this browser. Please type your message below.");
+      return;
+    }
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = LANG_CODES[callerLang] || "en-IN";
+    rec.interimResults = false;
+    recognitionRef.current = rec;
+
+    setIsListening(true);
+    rec.onresult = (event: any) => {
+      const spoken = event.results[0][0].transcript;
+      if (spoken) {
+        handleSendUtterance(spoken);
+      }
+    };
+    rec.onerror = () => setIsListening(false);
+    rec.onend = () => setIsListening(false);
+    rec.start();
+  };
+
+  const handleSendUtterance = async (customText?: string) => {
+    const textToSend = (customText ?? inputText).trim();
+    if (!textToSend || isProcessing || callEnded) return;
+
     setInputText("");
+    setTurns((prev) => [...prev, { sender: "Caller", text: textToSend }]);
     setIsProcessing(true);
 
     try {
-      // Call local FastAPI backend
-      const res = await fetch("http://localhost:8000/api/nlp/process", {
+      const res = await fetch(`${getApiBase()}/api/nlp/process`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -59,246 +156,360 @@ export default function CallPage({
       });
       if (res.ok) {
         const data = await res.json();
-        setAssistantReply(`“${data.response}”`);
+        const reply = data.response || `Got it. I have notified ${ownerName}.`;
+        if (data.tag) setDetectedTag(data.tag);
+        setTurns((prev) => [...prev, { sender: "Assistant", text: reply }]);
+        speakText(reply, callerLang);
       } else {
-        setAssistantReply("“Got it. I have relayed your message to Ganesh with top priority.”");
+        const fallback = `Got it. I will notify ${ownerName} right away.`;
+        setTurns((prev) => [...prev, { sender: "Assistant", text: fallback }]);
+        speakText(fallback, callerLang);
       }
     } catch {
-      // Fallback
-      setAssistantReply("“Understood. Ganesh has been alerted directly on his phone.”");
+      const fallback = `Understood. ${ownerName} will receive your summary immediately.`;
+      setTurns((prev) => [...prev, { sender: "Assistant", text: fallback }]);
+      speakText(fallback, callerLang);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const handleSaveNote = () => {
-    setNotesSaved(true);
-    setTimeout(() => {
-      setNotesSaved(false);
-      setShowNotes(false);
-    }, 1200);
+  const handleEndCall = async () => {
+    setCallEnded(true);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+    }
+
+    const callerMessages = turns.filter((t) => t.sender === "Caller").map((t) => t.text);
+    const summaryText =
+      callerMessages.length > 0
+        ? `${callerMessages.join(" ")} ${noteText ? `(Note: ${noteText})` : ""}`.trim()
+        : "Caller connected and listened to status update.";
+
+    try {
+      await fetch(`${getApiBase()}/api/history/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: sessionId,
+          caller_name: callType === "outbound" ? "Scheduled Contact" : "Voice Caller",
+          call_type: callType,
+          tag: detectedTag,
+          caller_language: callerLang.slice(0, 2).toLowerCase(),
+          transcript: turns,
+          summary: summaryText,
+          duration: seconds,
+        }),
+      });
+
+      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+        new Notification(`${detectedTag} Call Summary • Sandesh AI`, {
+          body: summaryText,
+        });
+      }
+    } catch {
+      // Silent fallback
+    }
+  };
+
+  const handleMuteToggle = () => {
+    const next = !isMuted;
+    setIsMuted(next);
+    if (next && isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+    }
+  };
+
+  const handleSpeakerToggle = () => {
+    const next = !isSpeaker;
+    setIsSpeaker(next);
+    if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+    }
   };
 
   return (
     <>
       <Header />
-      <main className="w-full pt-24 pb-12 bg-surface min-h-screen flex items-center justify-center p-6">
-        <div className="w-full max-w-[420px] bg-surface-container-lowest rounded-[36px] shadow-[6px_6px_0px_#141414] p-6 relative overflow-hidden flex flex-col justify-between border-2 border-[#141414]">
-          {/* Decorative Top Speaker Slit */}
-          <div className="w-16 h-1 bg-surface-container-highest rounded-full mx-auto mb-4 opacity-75"></div>
+      <main className="w-full pt-20 sm:pt-24 pb-10 bg-surface min-h-screen flex items-center justify-center p-3 sm:p-6">
+        <div className="w-full max-w-[430px] bg-surface-container-lowest rounded-[34px] shadow-[6px_6px_0px_#141414] p-5 sm:p-6 relative overflow-hidden flex flex-col justify-between border-2 border-[#141414]">
+          {/* Top Speaker Slit */}
+          <div className="w-16 h-1 bg-surface-container-highest rounded-full mx-auto mb-3 opacity-75"></div>
 
           {/* 1. Top Call Header */}
           <div className="flex flex-col items-center">
             <div className="inline-flex items-center gap-1.5 bg-secondary-fixed text-on-surface rounded-full px-3 py-1 shadow-sm">
               <span className="material-symbols-outlined text-xs leading-none">lock</span>
-              <span className="font-label-sm text-label-sm tracking-wide">
-                Private Voice Session • {sessionId}
+              <span className="font-label-sm tracking-wide">
+                Private Call • {detectedTag}
               </span>
             </div>
-            {/* Call Timer */}
-            <div className="font-label-md text-label-md text-secondary mt-2 tracking-widest tabular-nums font-mono">
+            <div className="font-label-md text-secondary mt-2 tracking-widest tabular-nums font-mono">
               {callEnded ? "Call Ended" : formatTime(seconds)}
             </div>
           </div>
 
           {/* 2. Center Voice Stage */}
-          <div className="flex flex-col items-center my-3 relative">
-            <div className="relative w-44 h-44 flex items-center justify-center my-2">
-              {!callEnded && (
+          <div className="flex flex-col items-center my-2 relative">
+            <div className="relative w-32 h-32 sm:w-36 sm:h-36 flex items-center justify-center my-1">
+              {!callEnded && (isSpeaking || isListening) && (
                 <>
-                  <div className="absolute inset-0 rounded-full bg-secondary-container/40 animate-ping opacity-30"></div>
-                  <div className="absolute inset-4 rounded-full bg-primary-fixed/50 animate-pulse"></div>
+                  <div className="absolute inset-0 rounded-full bg-secondary-container/50 animate-ping opacity-30"></div>
+                  <div className="absolute inset-3 rounded-full bg-primary-fixed/60 animate-pulse"></div>
                 </>
               )}
-              <div className="absolute inset-7 rounded-full bg-secondary-fixed/90"></div>
-              {/* Center Avatar Device */}
-              <div className="relative z-10 w-[84px] h-[84px] rounded-full bg-inverse-surface flex items-center justify-center shadow-[3px_3px_0px_#141414] transition-transform duration-200 hover:scale-105">
-                <div className="flex items-center gap-1 h-9 px-1">
-                  <span className={`w-[3px] bg-surface-container-lowest rounded-full ${!callEnded ? "animate-bounce" : "h-2"} h-3`}></span>
-                  <span className={`w-1.5 bg-primary-container rounded-full ${!callEnded ? "animate-pulse" : "h-3"} h-6`}></span>
-                  <span className={`w-1.5 bg-surface-container-lowest rounded-full ${!callEnded ? "animate-pulse" : "h-4"} h-8`}></span>
-                  <span className={`w-1.5 bg-primary-container rounded-full ${!callEnded ? "animate-pulse" : "h-3"} h-5`}></span>
-                  <span className={`w-[3px] bg-surface-container-lowest rounded-full ${!callEnded ? "animate-bounce" : "h-2"} h-3`}></span>
-                </div>
-              </div>
+              <div className="absolute inset-5 rounded-full bg-secondary-fixed/90"></div>
+              <button
+                type="button"
+                onClick={toggleMicListen}
+                disabled={callEnded || isMuted}
+                className={`relative z-10 w-[74px] h-[74px] rounded-full flex items-center justify-center shadow-[3px_3px_0px_#141414] transition-transform cursor-pointer ${
+                  isListening
+                    ? "bg-primary-container text-white scale-105"
+                    : "bg-inverse-surface text-white hover:scale-105"
+                }`}
+                title={isMuted ? "Unmute to speak" : "Tap to speak"}
+              >
+                <span className="material-symbols-outlined text-[32px]">
+                  {isMuted ? "mic_off" : isListening ? "graphic_eq" : "mic"}
+                </span>
+              </button>
             </div>
 
-            {/* Identity & Status */}
             <div className="text-center mt-1">
-              <h2 className="font-headline-md text-headline-md text-on-surface tracking-tight font-serif font-bold">
-                Ganesh’s Assistant
-              </h2>
-              <div className="flex items-center justify-center gap-1.5 mt-1">
-                <span className={`w-1.5 h-1.5 rounded-full ${callEnded ? "bg-secondary" : "bg-primary-container animate-pulse"}`}></span>
-                <p className="font-body-sm text-body-sm text-secondary">
-                  {callEnded ? "Session Disconnected" : "Powered by IndicBERT • Real-time"}
+              <h1 className="font-headline-md text-[24px] text-on-surface tracking-tight font-serif font-bold">
+                {ownerName}’s Assistant
+              </h1>
+              <div className="flex items-center justify-center gap-2 mt-1">
+                <span className={`w-2 h-2 rounded-full ${callEnded ? "bg-secondary" : isListening ? "bg-error animate-ping" : "bg-primary-container animate-pulse"}`}></span>
+                <p className="font-body-sm text-secondary">
+                  {callEnded
+                    ? "Saved to Call History & Notifications"
+                    : isListening
+                    ? "Listening... Speak now"
+                    : isSpeaking
+                    ? "Assistant speaking..."
+                    : isProcessing
+                    ? "IndicBERT thinking..."
+                    : "Tap mic above or type below"}
                 </p>
               </div>
             </div>
 
-            {/* Live Translucent Captions Card */}
-            <div className="w-full bg-surface-container-low rounded-lg p-4 mt-5 space-y-2.5 text-left relative overflow-hidden border border-[#E6E6E2]">
-              <div className="flex items-center justify-between pb-1.5">
-                <span className="font-label-sm text-label-sm text-primary uppercase tracking-widest text-[11px] font-semibold flex items-center gap-1">
-                  <span className="material-symbols-outlined text-sm">graphic_eq</span> Live Transcript
-                </span>
-                <span className="font-label-sm text-label-sm text-tertiary text-[11px]">
-                  {isProcessing ? "Processing..." : "Sandesh Audio AI"}
-                </span>
-              </div>
-              {/* Caller */}
-              <div className="flex items-start gap-2">
-                <span className="font-label-sm text-label-sm text-secondary font-semibold shrink-0 text-xs mt-0.5">Caller:</span>
-                <p className="font-body-sm text-body-sm text-on-surface italic font-medium leading-tight">
-                  {callerUtterance}
-                </p>
-              </div>
-              {/* Assistant */}
-              <div className="flex items-start gap-2 bg-surface-container-lowest/90 rounded-md p-2 -mx-1 border border-[#F0EDEC]">
-                <span className="font-label-sm text-label-sm text-primary font-semibold shrink-0 text-xs mt-0.5">Assistant:</span>
-                <p className="font-body-sm text-body-sm text-on-surface leading-tight">
-                  {assistantReply}
-                </p>
-              </div>
-            </div>
-
-            {/* Quick Test Voice Prompts */}
+            {/* Language Selector */}
             {!callEnded && (
-              <div className="w-full mt-3 flex flex-wrap gap-1.5 justify-center">
-                <button
-                  className="text-[11px] px-2.5 py-1 bg-surface-container rounded-full text-secondary hover:text-on-surface cursor-pointer border border-[#E6E6E2]"
-                  onClick={() => handleSpeakOrSend("Urgent delivery at main gate, signature needed.")}
-                  type="button"
+              <div className="mt-2.5 flex items-center gap-2">
+                <span className="text-xs font-label-sm text-secondary">Language:</span>
+                <select
+                  value={callerLang}
+                  onChange={(e) => setCallerLang(e.target.value)}
+                  className="bg-surface-container-low border border-[#E6E6E2] rounded-full px-3 py-1 text-xs font-semibold text-on-surface min-h-[32px]"
                 >
-                  ⚡ Urgent Delivery
-                </button>
-                <button
-                  className="text-[11px] px-2.5 py-1 bg-surface-container rounded-full text-secondary hover:text-on-surface cursor-pointer border border-[#E6E6E2]"
-                  onClick={() => handleSpeakOrSend("Can we schedule a callback at 5:30 PM today?")}
-                  type="button"
+                  {Object.keys(LANG_CODES).map((l) => (
+                    <option key={l} value={l}>{l}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Live Transcript Window */}
+            <div className="w-full bg-surface-container-low rounded-2xl p-3.5 mt-3 space-y-2 text-left border border-[#E6E6E2] max-h-[170px] overflow-y-auto">
+              {turns.map((t, i) => (
+                <div
+                  key={i}
+                  className={`flex items-start gap-2 rounded-xl p-2 ${
+                    t.sender === "Assistant" ? "bg-white border border-[#F0EDEC]" : ""
+                  }`}
                 >
-                  📅 Callback 5:30 PM
-                </button>
-                <button
-                  className="text-[11px] px-2.5 py-1 bg-surface-container rounded-full text-secondary hover:text-on-surface cursor-pointer border border-[#E6E6E2]"
-                  onClick={() => handleSpeakOrSend("Hey son, checking in from home, hope lab is good.")}
-                  type="button"
+                  <span
+                    className={`font-label-sm font-bold shrink-0 text-xs mt-0.5 ${
+                      t.sender === "Assistant" ? "text-primary" : "text-secondary"
+                    }`}
+                  >
+                    {t.sender}:
+                  </span>
+                  <p className="font-body-sm text-on-surface leading-snug">{t.text}</p>
+                </div>
+              ))}
+              <div ref={transcriptEndRef} />
+            </div>
+
+            {/* Quick Voice/Text Input */}
+            {!callEnded && (
+              <div className="w-full mt-2.5 space-y-2">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSendUtterance();
+                  }}
+                  className="flex items-center gap-2"
                 >
-                  ❤️ Family Check-in
-                </button>
+                  <input
+                    type="text"
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder="Or type message to assistant..."
+                    className="flex-1 min-h-[42px] px-3.5 py-2 rounded-full bg-surface border border-on-surface text-sm text-on-surface focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isProcessing}
+                    className="min-h-[42px] px-4 rounded-full bg-on-surface text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Send
+                  </button>
+                </form>
+
+                <div className="flex flex-wrap gap-1.5 justify-center">
+                  <button
+                    className="text-[11px] px-2.5 py-1 bg-surface-container rounded-full text-secondary hover:text-on-surface cursor-pointer border border-[#E6E6E2]"
+                    onClick={() => handleSendUtterance("Urgent parcel at the main gate, please collect.")}
+                    type="button"
+                  >
+                    ⚡ Urgent Delivery
+                  </button>
+                  <button
+                    className="text-[11px] px-2.5 py-1 bg-surface-container rounded-full text-secondary hover:text-on-surface cursor-pointer border border-[#E6E6E2]"
+                    onClick={() => handleSendUtterance("Emergency medical update, please call back.")}
+                    type="button"
+                  >
+                    🚨 Emergency
+                  </button>
+                  <button
+                    className="text-[11px] px-2.5 py-1 bg-surface-container rounded-full text-secondary hover:text-on-surface cursor-pointer border border-[#E6E6E2]"
+                    onClick={() => handleSendUtterance("Hey son, family checking in from home.")}
+                    type="button"
+                  >
+                    ❤️ Family
+                  </button>
+                </div>
               </div>
             )}
           </div>
 
-          {/* 3. Bottom Controls */}
+          {/* 3. Phone-Native Control Dock */}
           {!callEnded ? (
-            <div className="mt-4 pt-4 flex flex-col items-center">
-              <div className="grid grid-cols-3 gap-6 w-full max-w-[280px] mb-5">
+            <div className="mt-3 pt-3 flex flex-col items-center border-t border-[#F0EDEC]">
+              <div className="grid grid-cols-3 gap-4 w-full max-w-[270px] mb-4">
                 {/* Mute */}
-                <div className="flex flex-col items-center gap-1.5">
+                <div className="flex flex-col items-center gap-1">
                   <button
-                    className={`w-14 h-14 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-[2px_2px_0px_#141414] border border-[#141414] ${
+                    className={`w-13 h-13 min-w-[52px] min-h-[52px] rounded-full flex items-center justify-center transition-all cursor-pointer shadow-[2px_2px_0px_#141414] border border-[#141414] ${
                       isMuted ? "bg-error-container text-error" : "bg-surface-container-lowest text-on-surface"
                     }`}
-                    onClick={() => setIsMuted(!isMuted)}
+                    onClick={handleMuteToggle}
                     type="button"
                   >
                     <span className="material-symbols-outlined text-2xl">
                       {isMuted ? "mic_off" : "mic"}
                     </span>
                   </button>
-                  <span className="font-label-sm text-label-sm text-secondary text-xs font-medium">
+                  <span className="font-label-sm text-secondary text-xs font-medium">
                     {isMuted ? "Muted" : "Mute"}
                   </span>
                 </div>
 
                 {/* Speaker */}
-                <div className="flex flex-col items-center gap-1.5">
+                <div className="flex flex-col items-center gap-1">
                   <button
-                    className={`w-14 h-14 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-[2px_2px_0px_#141414] border border-[#141414] ${
+                    className={`w-13 h-13 min-w-[52px] min-h-[52px] rounded-full flex items-center justify-center transition-all cursor-pointer shadow-[2px_2px_0px_#141414] border border-[#141414] ${
                       isSpeaker ? "bg-secondary-container text-primary" : "bg-surface-container-lowest text-on-surface"
                     }`}
-                    onClick={() => setIsSpeaker(!isSpeaker)}
+                    onClick={handleSpeakerToggle}
                     type="button"
                   >
                     <span className="material-symbols-outlined text-2xl">
                       {isSpeaker ? "volume_up" : "volume_off"}
                     </span>
                   </button>
-                  <span className="font-label-sm text-label-sm text-on-surface text-xs font-semibold">
-                    Speaker
+                  <span className="font-label-sm text-on-surface text-xs font-semibold">
+                    {isSpeaker ? "Speaker On" : "Speaker Off"}
                   </span>
                 </div>
 
                 {/* Notes */}
-                <div className="flex flex-col items-center gap-1.5">
+                <div className="flex flex-col items-center gap-1">
                   <button
-                    className="w-14 h-14 rounded-full bg-surface-container-lowest flex items-center justify-center transition-all cursor-pointer shadow-[2px_2px_0px_#141414] border border-[#141414] hover:bg-surface-container-low"
+                    className="w-13 h-13 min-w-[52px] min-h-[52px] rounded-full bg-surface-container-lowest flex items-center justify-center transition-all cursor-pointer shadow-[2px_2px_0px_#141414] border border-[#141414] hover:bg-surface-container-low"
                     onClick={() => setShowNotes(true)}
                     type="button"
                   >
                     <span className="material-symbols-outlined text-on-surface text-2xl">edit_note</span>
                   </button>
-                  <span className="font-label-sm text-label-sm text-secondary text-xs font-medium">Notes</span>
+                  <span className="font-label-sm text-secondary text-xs font-medium">Notes</span>
                 </div>
               </div>
 
-              {/* End Call Action */}
+              {/* End Call */}
               <button
-                className="w-full max-w-[280px] h-14 bg-error text-white rounded-full flex items-center justify-center gap-2 font-label-md text-label-md tracking-wide shadow-[3px_3px_0px_#141414] border-2 border-[#141414] hover:opacity-95 active:translate-x-[2px] active:translate-y-[2px] cursor-pointer transition-all"
-                onClick={() => setCallEnded(true)}
+                className="w-full max-w-[270px] min-h-[52px] bg-error text-white rounded-full flex items-center justify-center gap-2 font-label-md tracking-wide shadow-[3px_3px_0px_#141414] border-2 border-[#141414] hover:opacity-95 cursor-pointer transition-all"
+                onClick={handleEndCall}
                 type="button"
               >
                 <span className="material-symbols-outlined text-2xl">call_end</span>
-                <span>End Call</span>
+                <span>End Call &amp; Save Summary</span>
               </button>
             </div>
           ) : (
-            <div className="mt-4 pt-4 flex flex-col items-center gap-3">
-              <p className="font-body-md text-body-md text-secondary text-center">
-                Call transcript and AI summary saved to dashboard archive.
+            <div className="mt-4 pt-4 flex flex-col items-center gap-3 border-t border-[#F0EDEC]">
+              <p className="font-body-sm text-secondary text-center">
+                Call summary saved with tag <strong>{detectedTag}</strong>.
               </p>
-              <Link
-                className="w-full max-w-[280px] h-12 bg-primary-container text-white rounded-full flex items-center justify-center gap-2 font-label-md text-label-md shadow-[3px_3px_0px_#141414] border-2 border-[#141414]"
-                href="/call-history"
-              >
-                <span>View Summary in History</span>
-                <span className="material-symbols-outlined text-lg">arrow_forward</span>
-              </Link>
+              <div className="flex flex-col sm:flex-row gap-2.5 w-full">
+                <Link
+                  className="flex-1 min-h-[46px] bg-primary-container text-white rounded-full flex items-center justify-center gap-1.5 font-label-sm shadow-[2px_2px_0px_#141414] border-2 border-[#141414]"
+                  href="/call-history"
+                >
+                  <span>Call History</span>
+                </Link>
+                <Link
+                  className="flex-1 min-h-[46px] bg-surface-container-lowest text-on-surface rounded-full flex items-center justify-center gap-1.5 font-label-sm shadow-[2px_2px_0px_#141414] border-2 border-[#141414]"
+                  href="/notifications"
+                >
+                  <span>Notifications</span>
+                </Link>
+              </div>
             </div>
           )}
 
-          {/* Hidden Quick Note Drawer/Overlay */}
+          {/* Scratchpad Drawer */}
           {showNotes && (
-            <div className="absolute inset-x-0 bottom-0 bg-surface-container-lowest p-6 rounded-t-[32px] shadow-2xl flex flex-col z-30 border-2 border-[#141414]">
-              <div className="flex items-center justify-between pb-3">
-                <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-primary text-xl">description</span>
-                  <span className="font-headline-sm text-headline-sm text-on-surface font-semibold">
-                    Call Scratchpad
-                  </span>
-                </div>
+            <div className="absolute inset-x-0 bottom-0 bg-surface-container-lowest p-5 rounded-t-[28px] shadow-2xl flex flex-col z-30 border-t-2 border-[#141414]">
+              <div className="flex items-center justify-between pb-2">
+                <span className="font-headline-sm text-on-surface font-bold">Call Scratchpad</span>
                 <button
-                  className="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-on-surface hover:bg-surface-container-high cursor-pointer"
+                  className="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-on-surface cursor-pointer"
                   onClick={() => setShowNotes(false)}
                   type="button"
                 >
                   <span className="material-symbols-outlined text-base">close</span>
                 </button>
               </div>
-              <p className="font-body-sm text-body-sm text-secondary mb-3">Syncs in real-time with Sandesh AI summary.</p>
               <textarea
-                className="w-full h-24 p-3 bg-surface rounded-DEFAULT text-on-surface font-body-sm text-body-sm resize-none focus:outline-none border border-[#141414]"
-                placeholder="Type an internal note for Ganesh..."
+                className="w-full h-24 p-3 bg-surface rounded-DEFAULT text-on-surface font-body-sm resize-none focus:outline-none border border-[#141414]"
+                placeholder={`Add an internal note for ${ownerName}...`}
                 value={noteText}
                 onChange={(e) => setNoteText(e.target.value)}
               />
               <button
-                className="mt-3 w-full py-2.5 rounded-full bg-on-surface text-white font-label-sm text-label-sm cursor-pointer shadow-[2px_2px_0px_#141414]"
-                onClick={handleSaveNote}
+                className="mt-3 w-full min-h-[44px] py-2 rounded-full bg-on-surface text-white font-label-sm cursor-pointer"
+                onClick={() => {
+                  setNotesSaved(true);
+                  setTimeout(() => {
+                    setNotesSaved(false);
+                    setShowNotes(false);
+                  }, 800);
+                }}
                 type="button"
               >
-                {notesSaved ? "✓ Note Saved!" : "Save Note"}
+                {notesSaved ? "✓ Note Attached!" : "Save Note"}
               </button>
             </div>
           )}

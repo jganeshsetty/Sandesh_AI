@@ -1,23 +1,187 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
+import { getApiBase } from "@/lib/api";
+
+const ALL_LANGUAGES = ["English", "Kannada", "Hindi", "Tamil", "Telugu", "Marathi"];
+
+const STEP_PROMPTS: Record<number, { title: string; voiceQuestion: string; subtitle: string }> = {
+  1: {
+    title: "What is your name?",
+    voiceQuestion: "Welcome to Sandesh AI. Let's set up your voice assistant. First, what is your name?",
+    subtitle: "No phone number needed. Your assistant will introduce itself on your behalf.",
+  },
+  2: {
+    title: "What is your current status or schedule?",
+    voiceQuestion: "Got it. What are you currently doing, or when will you be free to take calls?",
+    subtitle: "Example: In college lab till 5 PM, or In a meeting for 1 hour.",
+  },
+  3: {
+    title: "Which languages should your assistant speak?",
+    voiceQuestion: "Which languages do your callers usually speak? Say languages like English, Kannada, or Hindi.",
+    subtitle: "Select or say all languages your callers may use.",
+  },
+  4: {
+    title: "Choose your permanent link handle",
+    voiceQuestion: "Almost done! What short handle would you like for your permanent link?",
+    subtitle: "Callers will tap this link directly from your call rejection message.",
+  },
+  5: {
+    title: "Your Calling Link & Rejection Message are Ready!",
+    voiceQuestion: "Your Sandesh AI voice link and call rejection message are ready! Copy the message below into your phone's reject-with-SMS settings.",
+    subtitle: "Review your summary, copy your message, and follow the quick setup guide.",
+  },
+};
 
 export default function SetupPage() {
+  const [step, setStep] = useState(1);
+  const [inputMode, setInputMode] = useState<"voice" | "manual">("voice");
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceTranscript, setVoiceTranscript] = useState("");
+  const [voiceStatus, setVoiceStatus] = useState("Tap the mic or click Speak Prompt to begin");
+
+  // Form data (no phone number!)
   const [name, setName] = useState("Ganesh");
-  const [context, setContext] = useState("CSE Student • In lab till 5 PM");
-  const [handle, setHandle] = useState("ganesh");
+  const [context, setContext] = useState("In college lab till 5:00 PM");
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(["English", "Kannada", "Hindi"]);
+  const [handle, setHandle] = useState("ganesh");
+
+  // Save state
+  const [saving, setSaving] = useState(false);
+  const [savedSuccess, setSavedSuccess] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
-  const [isVoiceRecording, setIsVoiceRecording] = useState(false);
 
-  const permanentLink = `https://sandesh.ai/c/${handle || "yourname"}`;
-  const quickReplyText = `In a class or meeting right now. Tap to speak with my AI assistant or book a callback: ${permanentLink}`;
+  const recognitionRef = useRef<any>(null);
 
-  const allLanguages = ["English", "Kannada", "Hindi", "Tamil", "Telugu"];
+  const cleanHandle = handle.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "ganesh";
+  const liveOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+  const shareableUrl = `${liveOrigin}/c/${cleanHandle}`;
+  const displayUrl = `sandesh.ai/c/${cleanHandle}`;
+  const rejectionMessage = `I'm currently ${context.toLowerCase()}. Please speak with my Sandesh AI assistant or book a callback here: ${shareableUrl}`;
+
+  // Speak step question when entering a step in voice mode
+  const speakPrompt = (stepNum: number) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const text = STEP_PROMPTS[stepNum]?.voiceQuestion;
+    if (!text) return;
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "en-IN";
+    utter.rate = 1.02;
+    utter.onstart = () => setIsSpeaking(true);
+    utter.onend = () => setIsSpeaking(false);
+    utter.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.speak(utter);
+  };
+
+  useEffect(() => {
+    if (inputMode === "voice") {
+      speakPrompt(step);
+    }
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+      }
+    };
+  }, [step, inputMode]);
+
+  const startListening = () => {
+    if (typeof window === "undefined") return;
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceStatus("Voice recognition is not supported in this browser. Switched to Manual Entry.");
+      setInputMode("manual");
+      return;
+    }
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    recognitionRef.current = rec;
+
+    setIsListening(true);
+    setVoiceStatus("Listening... Speak clearly now");
+    setVoiceTranscript("");
+
+    rec.onresult = (event: any) => {
+      let transcript = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      setVoiceTranscript(transcript);
+
+      if (event.results[event.results.length - 1].isFinal) {
+        applySpokenValue(step, transcript.trim());
+      }
+    };
+
+    rec.onerror = (e: any) => {
+      setIsListening(false);
+      setVoiceStatus(`Mic note: ${e.error}. You can try again or continue manually.`);
+    };
+
+    rec.onend = () => {
+      setIsListening(false);
+    };
+
+    try {
+      rec.start();
+    } catch {
+      setIsListening(false);
+    }
+  };
+
+  const applySpokenValue = (currentStep: number, spoken: string) => {
+    if (!spoken) return;
+    const lower = spoken.toLowerCase();
+    if (currentStep === 1) {
+      const cleaned = spoken
+        .replace(/^(my name is|i am|this is|i'm)\s+/i, "")
+        .replace(/[.!?]+$/, "")
+        .trim();
+      if (cleaned) {
+        setName(cleaned);
+        const autoSlug = cleaned.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (autoSlug) setHandle(autoSlug);
+        setVoiceStatus(`Captured name: "${cleaned}"`);
+      }
+    } else if (currentStep === 2) {
+      setContext(spoken);
+      setVoiceStatus(`Captured status: "${spoken}"`);
+    } else if (currentStep === 3) {
+      const matched = ALL_LANGUAGES.filter((l) => lower.includes(l.toLowerCase()));
+      if (matched.length > 0) {
+        setSelectedLanguages(matched);
+        setVoiceStatus(`Selected languages: ${matched.join(", ")}`);
+      } else {
+        setVoiceStatus(`Heard "${spoken}". Tap any language pills to adjust.`);
+      }
+    } else if (currentStep === 4) {
+      const slug = lower
+        .replace(/^(keep my link as|my handle is|handle|link)\s+/i, "")
+        .replace(/[^a-z0-9_-]/g, "");
+      if (slug) {
+        setHandle(slug);
+        setVoiceStatus(`Handle set to: sandesh.ai/c/${slug}`);
+      }
+    }
+  };
 
   const handleLanguageToggle = (langName: string) => {
     if (selectedLanguages.includes(langName)) {
@@ -29,266 +193,387 @@ export default function SetupPage() {
     }
   };
 
-  const handleVoiceSetup = () => {
-    setIsVoiceRecording(true);
-    setTimeout(() => {
-      setName("Ganesh");
-      setContext("CSE Student • College Lab till 5:30 PM");
-      setHandle("ganesh");
-      setSelectedLanguages(["English", "Kannada", "Hindi"]);
-      setIsVoiceRecording(false);
-    }, 1500);
+  const handleNext = async () => {
+    if (step < 4) {
+      setVoiceTranscript("");
+      setVoiceStatus("Tap the mic to speak, or edit manually");
+      setStep(step + 1);
+    } else if (step === 4) {
+      setSaving(true);
+      try {
+        await fetch(`${getApiBase()}/api/owner/profile`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            handle: cleanHandle,
+            name: name.trim() || "User",
+            context: context.trim() || "Busy right now",
+            languages: selectedLanguages,
+          }),
+        });
+        setSavedSuccess(true);
+      } catch {
+        setSavedSuccess(true);
+      } finally {
+        setSaving(false);
+        setStep(5);
+      }
+    }
   };
 
-  const copyLink = () => {
-    navigator.clipboard.writeText(permanentLink);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+  const handleBack = () => {
+    if (step > 1) {
+      setStep(step - 1);
+    }
   };
 
-  const copyMessage = () => {
-    navigator.clipboard.writeText(quickReplyText);
-    setCopiedMsg(true);
-    setTimeout(() => setCopiedMsg(false), 2000);
+  const copyToClipboard = (text: string, which: "link" | "msg") => {
+    navigator.clipboard?.writeText(text);
+    if (which === "link") {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } else {
+      setCopiedMsg(true);
+      setTimeout(() => setCopiedMsg(false), 2000);
+    }
   };
 
   return (
     <>
       <Header />
-      <main className="w-full pt-20 bg-surface flex-1">
-        <div className="w-full max-w-[680px] mx-auto px-6 py-12">
-          {/* Top Navigation Bar */}
-          <div className="flex items-center justify-between mb-10">
+      <main className="w-full pt-20 sm:pt-24 pb-16 bg-surface flex-1">
+        <div className="w-full max-w-[720px] mx-auto px-4 sm:px-6 py-6 sm:py-10">
+          {/* Top Bar: Back + Step Indicator + Mode Switch */}
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
             <Link
-              className="group inline-flex items-center gap-2 font-label-md text-label-md text-on-surface hover:text-primary transition-colors"
+              className="inline-flex items-center gap-1.5 font-label-md text-on-surface hover:text-primary transition-colors min-h-[44px]"
               href="/"
             >
-              <span className="material-symbols-outlined text-[18px] group-hover:-translate-x-0.5 transition-transform">
-                arrow_back
-              </span>
-              <span>Back to Home</span>
+              <span className="material-symbols-outlined text-[18px]">arrow_back</span>
+              <span>Home</span>
             </Link>
-            <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-secondary-container/70 text-on-surface font-label-sm text-label-sm shadow-[1px_1px_0px_#1c1b1b]">
-              <span className="w-1.5 h-1.5 rounded-full bg-primary-container"></span>
-              Step 1 of 2 • Your Profile
-            </span>
-          </div>
 
-          {/* Editorial Header Section */}
-          <div className="space-y-3 mb-10">
-            <h1 className="font-headline-lg text-headline-lg md:text-[48px] md:leading-[54px] text-on-surface tracking-tight font-serif">
-              Set up your assistant
-            </h1>
-            <p className="font-body-md text-body-md text-secondary leading-relaxed">
-              Speak to fill everything automatically, or enter your details below. No phone number needed.
-            </p>
-          </div>
-
-          {/* Voice-First Setup Banner */}
-          <div className="rounded-lg bg-[#FFF2EC] p-6 mb-8 flex flex-col sm:flex-row sm:items-center gap-5 shadow-[3px_3px_0px_#1c1b1b] transition-all hover:shadow-[2px_2px_0px_#1c1b1b]">
-            <button
-              className={`flex-shrink-0 w-[52px] h-[52px] rounded-full bg-primary-container text-white shadow-[2px_2px_0px_#1c1b1b] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none flex items-center justify-center transition-all cursor-pointer ${
-                isVoiceRecording ? "animate-pulse ring-4 ring-primary-container/40" : ""
-              }`}
-              onClick={handleVoiceSetup}
-              type="button"
-              title="Speak your profile context"
-            >
-              <span className="material-symbols-outlined text-[26px]">mic</span>
-            </button>
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="font-label-md text-label-md text-on-surface font-semibold">
-                  {isVoiceRecording ? "Listening to Voice Input..." : "Tap to Set Up by Voice"}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setInputMode(inputMode === "voice" ? "manual" : "voice")}
+                className="min-h-[40px] px-4 py-1.5 rounded-full bg-surface-container-lowest border border-on-surface shadow-[2px_2px_0px_#141414] font-label-sm text-on-surface flex items-center gap-1.5 cursor-pointer hover:bg-surface-container-low"
+              >
+                <span className="material-symbols-outlined text-[16px] text-primary">
+                  {inputMode === "voice" ? "keyboard" : "mic"}
                 </span>
-                <span className="text-[11px] font-label-sm uppercase tracking-wider text-primary font-bold bg-surface px-2 py-0.5 rounded-full">
-                  Fastest
-                </span>
-              </div>
-              <p className="font-body-sm text-body-sm text-secondary leading-snug">
-                Say: <span className="italic text-on-surface font-medium">“I am Ganesh, in college lab till 5 PM. Keep my link as ganesh.”</span>
-              </p>
+                <span>{inputMode === "voice" ? "Continue Manually" : "Switch to Voice Setup"}</span>
+              </button>
             </div>
           </div>
 
-          {/* Clean Form Card */}
-          <form className="rounded-xl bg-surface-container-lowest p-8 sm:p-10 shadow-[3px_3px_0px_#1c1b1b] space-y-7" onSubmit={(e) => e.preventDefault()}>
-            {/* Input: Your Name */}
+          {/* 5-Step Progress Bar */}
+          <div className="mb-8">
+            <div className="flex items-center justify-between text-xs font-label-sm text-secondary mb-2">
+              <span className="font-bold text-primary uppercase tracking-wider">
+                Step {step} of 5
+              </span>
+              <span>{step === 5 ? "Ready to Use" : "Zero Phone Number Required"}</span>
+            </div>
+            <div className="grid grid-cols-5 gap-2">
+              {[1, 2, 3, 4, 5].map((num) => (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => num <= step && setStep(num)}
+                  className={`h-2.5 rounded-full transition-all ${
+                    num <= step ? "bg-primary-container" : "bg-surface-container-high"
+                  } ${num <= step ? "cursor-pointer" : "cursor-default"}`}
+                  aria-label={`Step ${num}`}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Main Step Card */}
+          <div className="rounded-[28px] bg-surface-container-lowest p-6 sm:p-10 border-2 border-on-surface shadow-[4px_4px_0px_#141414] space-y-6">
+            {/* Step Heading */}
             <div className="space-y-2">
-              <label className="block font-label-md text-label-md text-on-surface" htmlFor="name-input">
-                Your Name
-              </label>
-              <div className="relative">
+              <h1 className="font-headline-lg text-[28px] leading-[34px] sm:text-[38px] sm:leading-[44px] text-on-surface font-serif font-bold">
+                {STEP_PROMPTS[step].title}
+              </h1>
+              <p className="font-body-md text-secondary">
+                {STEP_PROMPTS[step].subtitle}
+              </p>
+            </div>
+
+            {/* Voice-First Assistant Panel (Shown on steps 1-4 in voice mode) */}
+            {step < 5 && inputMode === "voice" && (
+              <div className="rounded-2xl bg-[#FFF2EC] border border-primary-container/30 p-5 flex flex-col sm:flex-row items-center gap-4">
+                <button
+                  type="button"
+                  onClick={startListening}
+                  className={`shrink-0 w-16 h-16 rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] flex items-center justify-center cursor-pointer transition-all ${
+                    isListening ? "animate-pulse ring-4 ring-primary-container/40 scale-105" : "hover:scale-105"
+                  }`}
+                  aria-label="Speak answer"
+                >
+                  <span className="material-symbols-outlined text-[30px]">
+                    {isListening ? "graphic_eq" : "mic"}
+                  </span>
+                </button>
+                <div className="flex-1 text-center sm:text-left space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                    <span className="font-label-md font-bold text-on-surface">
+                      {isListening
+                        ? "Listening to your voice..."
+                        : isSpeaking
+                        ? "Assistant speaking..."
+                        : "Voice-First Input Active"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => speakPrompt(step)}
+                      className="text-xs px-2.5 py-1 rounded-full bg-white border border-[#E6E6E2] text-primary font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">volume_up</span>
+                      Replay Prompt
+                    </button>
+                  </div>
+                  <p className="font-body-sm text-secondary">{voiceStatus}</p>
+                  {voiceTranscript && (
+                    <p className="font-body-sm text-on-surface bg-white/80 px-3 py-1.5 rounded-lg italic border border-[#E6E6E2]">
+                      Heard: “{voiceTranscript}”
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Step 1: Name */}
+            {step === 1 && (
+              <div className="space-y-3">
+                <label className="block font-label-md text-on-surface" htmlFor="step-name">
+                  Your Name (Confirm or edit)
+                </label>
                 <input
-                  className="w-full bg-surface text-on-surface rounded-DEFAULT px-5 py-3.5 font-body-md text-body-md focus:outline-none focus:shadow-[3px_3px_0px_#ff5a1f] placeholder:text-secondary-fixed-dim transition-all shadow-[2px_2px_0px_#1c1b1b]"
-                  id="name-input"
-                  placeholder="e.g. Aditi Sharma"
+                  id="step-name"
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Ganesh"
+                  className="w-full min-h-[48px] bg-surface text-on-surface rounded-DEFAULT px-4 py-3 font-body-md border-2 border-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container"
                 />
-                <span className="material-symbols-outlined absolute right-4 top-1/2 -translate-y-1/2 text-tertiary text-[20px]">
-                  badge
-                </span>
               </div>
-            </div>
+            )}
 
-            {/* Input: Current Context / Role */}
-            <div className="space-y-2">
-              <label className="block font-label-md text-label-md text-on-surface" htmlFor="context-input">
-                Current Context / Role
-              </label>
-              <div className="relative">
+            {/* Step 2: Context / Status */}
+            {step === 2 && (
+              <div className="space-y-4">
+                <label className="block font-label-md text-on-surface" htmlFor="step-context">
+                  Current Status / Busy Context
+                </label>
                 <input
-                  className="w-full bg-surface text-on-surface rounded-DEFAULT px-5 py-3.5 font-body-md text-body-md focus:outline-none focus:shadow-[3px_3px_0px_#ff5a1f] placeholder:text-secondary-fixed-dim transition-all shadow-[2px_2px_0px_#1c1b1b]"
-                  id="context-input"
-                  placeholder="e.g. Designer • Travelling till Sunday"
+                  id="step-context"
                   type="text"
                   value={context}
                   onChange={(e) => setContext(e.target.value)}
+                  placeholder="e.g. In college lab till 5:00 PM"
+                  className="w-full min-h-[48px] bg-surface text-on-surface rounded-DEFAULT px-4 py-3 font-body-md border-2 border-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container"
                 />
-                <span className="material-symbols-outlined absolute right-4 top-1/2 -translate-y-1/2 text-tertiary text-[20px]">
-                  schedule
-                </span>
-              </div>
-              <p className="font-body-sm text-[12px] text-secondary">
-                Your AI uses this context to answer queries accurately on your behalf.
-              </p>
-            </div>
-
-            {/* Selectable Language Pills */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <label className="block font-label-md text-label-md text-on-surface">Preferred Languages</label>
-                <span className="font-body-sm text-[12px] text-secondary">Select all that apply</span>
-              </div>
-              <div className="flex flex-wrap gap-2.5 pt-1">
-                {allLanguages.map((langName) => {
-                  const isSelected = selectedLanguages.includes(langName);
-                  const isKannada = langName === "Kannada" && isSelected;
-                  return (
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    "In college lab till 5:00 PM",
+                    "In a class, free after 4:30 PM",
+                    "In a meeting for 1 hour",
+                    "Driving right now",
+                  ].map((preset) => (
                     <button
-                      key={langName}
-                      className={`px-4 py-2 rounded-full font-label-sm text-label-sm shadow-[2px_2px_0px_#1c1b1b] active:translate-x-[1px] active:translate-y-[1px] transition-all flex items-center gap-1.5 cursor-pointer ${
-                        isKannada
-                          ? "bg-primary-container text-white"
-                          : isSelected
-                          ? "bg-on-surface text-white"
-                          : "bg-surface-container-lowest text-on-surface hover:bg-secondary-container/40"
-                      }`}
-                      onClick={() => handleLanguageToggle(langName)}
+                      key={preset}
                       type="button"
+                      onClick={() => setContext(preset)}
+                      className={`min-h-[40px] px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        context === preset
+                          ? "bg-on-surface text-white border-on-surface"
+                          : "bg-surface-container-low text-secondary border-[#E6E6E2] hover:text-on-surface"
+                      }`}
                     >
-                      <span>{langName}</span>
-                      {isSelected && <span className="material-symbols-outlined text-[14px]">check</span>}
+                      {preset}
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Handle Input with Domain Prefix */}
-            <div className="space-y-2">
-              <label className="block font-label-md text-label-md text-on-surface" htmlFor="handle-input">
-                Your Permanent Link Handle
-              </label>
-              <div className="flex items-center rounded-DEFAULT bg-surface px-4 py-3 shadow-[2px_2px_0px_#1c1b1b] focus-within:shadow-[3px_3px_0px_#ff5a1f] transition-all">
-                <span className="font-body-md text-body-md text-secondary font-medium select-none">sandesh.ai/c/</span>
-                <input
-                  className="flex-1 bg-transparent text-on-surface font-body-md text-body-md font-semibold focus:outline-none pl-0.5"
-                  id="handle-input"
-                  type="text"
-                  value={handle}
-                  onChange={(e) => setHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""))}
-                />
-                <span className="inline-flex items-center text-primary-container text-xs font-label-sm font-semibold bg-[#FFF2EC] px-2 py-0.5 rounded-full">
-                  Claimed
-                </span>
-              </div>
-              <p className="font-body-sm text-[12px] text-secondary">
-                Callers open this address directly in their mobile browser—no app install needed.
-              </p>
-            </div>
-          </form>
-
-          {/* Clean Output Section (Generated Link & Quick Reply) */}
-          <div className="rounded-lg bg-surface-container-lowest p-6 sm:p-8 mt-8 shadow-[3px_3px_0px_#1c1b1b] space-y-6">
-            {/* Status pill banner */}
-            <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#FFF2EC] text-on-surface font-label-sm text-[13px]">
-              <span className="w-2.5 h-2.5 rounded-full bg-primary-container animate-pulse"></span>
-              <span className="font-semibold text-primary">Ready</span>
-              <span className="text-outline">•</span>
-              <span className="text-secondary font-medium">Redirects each caller to a unique private session</span>
-            </div>
-
-            {/* Permanent Link Row */}
-            <div className="space-y-2">
-              <span className="block font-label-sm text-[12px] uppercase tracking-wider text-secondary font-bold">
-                Your Permanent Link
-              </span>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-DEFAULT bg-surface shadow-[2px_2px_0px_#1c1b1b]">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="material-symbols-outlined text-primary text-[22px] flex-shrink-0">link</span>
-                  <span className="font-headline-sm text-headline-sm text-on-surface truncate">
-                    {permanentLink}
-                  </span>
+                  ))}
                 </div>
-                <button
-                  className="flex-shrink-0 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-full bg-surface-container-lowest text-on-surface font-label-sm text-label-sm shadow-[2px_2px_0px_#1c1b1b] hover:shadow-[1px_1px_0px_#1c1b1b] hover:translate-x-[1px] hover:translate-y-[1px] active:shadow-none active:translate-x-[2px] active:translate-y-[2px] transition-all cursor-pointer"
-                  onClick={copyLink}
-                  type="button"
-                >
-                  <span className="material-symbols-outlined text-[16px]">
-                    {copiedLink ? "done" : "content_copy"}
+              </div>
+            )}
+
+            {/* Step 3: Preferred Languages */}
+            {step === 3 && (
+              <div className="space-y-3">
+                <label className="block font-label-md text-on-surface">
+                  Select Languages ({selectedLanguages.length} selected)
+                </label>
+                <div className="flex flex-wrap gap-2.5">
+                  {ALL_LANGUAGES.map((langName) => {
+                    const active = selectedLanguages.includes(langName);
+                    return (
+                      <button
+                        key={langName}
+                        type="button"
+                        onClick={() => handleLanguageToggle(langName)}
+                        className={`min-h-[44px] px-5 py-2 rounded-full font-label-sm border-2 border-on-surface shadow-[2px_2px_0px_#141414] flex items-center gap-1.5 cursor-pointer transition-all ${
+                          active ? "bg-primary-container text-white" : "bg-white text-on-surface hover:bg-surface-container-low"
+                        }`}
+                      >
+                        <span>{langName}</span>
+                        {active && <span className="material-symbols-outlined text-[16px]">check</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Step 4: Permanent Handle */}
+            {step === 4 && (
+              <div className="space-y-3">
+                <label className="block font-label-md text-on-surface" htmlFor="step-handle">
+                  Your Permanent Handle
+                </label>
+                <div className="flex items-center rounded-DEFAULT bg-surface px-4 min-h-[50px] border-2 border-on-surface">
+                  <span className="font-body-md text-secondary font-medium select-none">sandesh.ai/c/</span>
+                  <input
+                    id="step-handle"
+                    type="text"
+                    value={handle}
+                    onChange={(e) => setHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""))}
+                    className="flex-1 bg-transparent text-on-surface font-body-md font-bold focus:outline-none pl-1 min-w-0"
+                  />
+                </div>
+                <p className="font-body-sm text-secondary">
+                  Each caller who opens <strong>{displayUrl}</strong> gets a fresh private voice session automatically.
+                </p>
+              </div>
+            )}
+
+            {/* Step 5: Summary + Permanent Link + Call Rejection Instructions */}
+            {step === 5 && (
+              <div className="space-y-6">
+                {/* Profile Summary Pill Box */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-surface-container-low border border-[#E6E6E2] grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
+                  <div>
+                    <span className="text-secondary text-xs uppercase font-bold block">Owner</span>
+                    <span className="font-semibold text-on-surface">{name}</span>
+                  </div>
+                  <div>
+                    <span className="text-secondary text-xs uppercase font-bold block">Active Context</span>
+                    <span className="font-semibold text-on-surface">{context}</span>
+                  </div>
+                  <div>
+                    <span className="text-secondary text-xs uppercase font-bold block">Languages</span>
+                    <span className="font-semibold text-on-surface">{selectedLanguages.join(", ")}</span>
+                  </div>
+                </div>
+
+                {/* Permanent Link */}
+                <div className="space-y-2">
+                  <span className="block font-label-sm uppercase tracking-wider text-secondary font-bold">
+                    Your Permanent Voice Link {savedSuccess && "• Saved"}
                   </span>
-                  <span>{copiedLink ? "Copied!" : "Copy Link"}</span>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-surface border-2 border-on-surface">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="material-symbols-outlined text-primary shrink-0">link</span>
+                      <span className="font-label-md font-bold text-on-surface truncate">{shareableUrl}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(shareableUrl, "link")}
+                      className="min-h-[44px] px-5 py-2 rounded-full bg-on-surface text-white font-label-sm inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">
+                        {copiedLink ? "done" : "content_copy"}
+                      </span>
+                      <span>{copiedLink ? "Copied Link!" : "Copy Link"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Call Rejection Auto-Reply Message */}
+                <div className="space-y-2">
+                  <span className="block font-label-sm uppercase tracking-wider text-secondary font-bold">
+                    Call-Rejection Auto-Reply Message
+                  </span>
+                  <div className="p-4 sm:p-5 rounded-2xl bg-[#FFF2EC] border border-primary-container/40 space-y-3">
+                    <p className="font-body-md text-on-surface leading-relaxed break-words">
+                      {rejectionMessage}
+                    </p>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(rejectionMessage, "msg")}
+                        className="min-h-[44px] px-5 py-2 rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] font-label-sm inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">
+                          {copiedMsg ? "done" : "sms"}
+                        </span>
+                        <span>{copiedMsg ? "Message Copied!" : "Copy Rejection Message"}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Phone Instructions */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-surface-container-low border border-[#E6E6E2] space-y-2.5">
+                  <h3 className="font-headline-sm font-bold text-on-surface flex items-center gap-2">
+                    <span className="material-symbols-outlined text-primary">phonelink_setup</span>
+                    How to add this to your Call Rejection Message
+                  </h3>
+                  <ol className="list-decimal list-inside space-y-1.5 font-body-sm text-secondary">
+                    <li><strong>Android Phone App:</strong> Open Phone → Settings (⋮) → Quick Responses / Reject with SMS → paste the message above.</li>
+                    <li><strong>iPhone:</strong> Open Settings → Phone → Respond with Text → replace one preset with your Sandesh AI message.</li>
+                    <li><strong>WhatsApp / Truecaller:</strong> Set as your Busy Auto-Reply or Missed-Call template.</li>
+                  </ol>
+                </div>
+
+                {/* Action Buttons */}
+                <div className="flex flex-col sm:flex-row gap-3 pt-2">
+                  <Link
+                    href={`/c/${cleanHandle}`}
+                    className="flex-1 min-h-[48px] px-6 py-3 rounded-full bg-primary-container text-white font-label-md border-2 border-on-surface shadow-[3px_3px_0px_#141414] flex items-center justify-center gap-2"
+                  >
+                    <span className="material-symbols-outlined text-[20px]">call</span>
+                    <span>Test My Voice Link Now</span>
+                  </Link>
+                  <Link
+                    href="/dashboard"
+                    className="flex-1 min-h-[48px] px-6 py-3 rounded-full bg-surface-container-lowest text-on-surface font-label-md border-2 border-on-surface shadow-[3px_3px_0px_#141414] flex items-center justify-center gap-2"
+                  >
+                    <span>Go to Call &amp; Schedule</span>
+                    <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+                  </Link>
+                </div>
+              </div>
+            )}
+
+            {/* Navigation Footer (Steps 1-4) */}
+            {step < 5 && (
+              <div className="pt-4 border-t border-[#F0EDEC] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={handleBack}
+                  disabled={step === 1}
+                  className={`min-h-[48px] px-6 py-3 rounded-full font-label-md border-2 border-on-surface transition-all ${
+                    step === 1
+                      ? "opacity-40 cursor-not-allowed bg-surface-container"
+                      : "bg-surface-container-lowest text-on-surface hover:bg-surface-container-low cursor-pointer"
+                  }`}
+                >
+                  ← Previous
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNext}
+                  disabled={saving}
+                  className="min-h-[48px] px-8 py-3 rounded-full bg-primary-container text-white font-label-md border-2 border-on-surface shadow-[3px_3px_0px_#141414] hover:shadow-[1px_1px_0px_#141414] hover:translate-x-[2px] hover:translate-y-[2px] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>{saving ? "Saving..." : step === 4 ? "Finish & Generate Link" : "Next Step"}</span>
+                  <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
                 </button>
               </div>
-            </div>
-
-            {/* Missed-Call Quick-Reply Message Box */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="block font-label-sm text-[12px] uppercase tracking-wider text-secondary font-bold">
-                  Missed-Call Quick-Reply SMS
-                </span>
-                <span className="font-body-sm text-[12px] text-primary font-medium flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[14px]">sms</span> Auto-responder ready
-                </span>
-              </div>
-              <div className="relative p-5 rounded-DEFAULT bg-surface shadow-[2px_2px_0px_#1c1b1b] space-y-3">
-                <p className="font-body-md text-body-md text-on-surface leading-relaxed">
-                  In a class or meeting right now. Tap to speak with my AI assistant or book a callback:{" "}
-                  <span className="text-primary font-medium underline">{permanentLink}</span>
-                </p>
-                <div className="flex justify-end pt-1">
-                  <button
-                    className="inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-full bg-surface-container-lowest text-on-surface font-label-sm text-label-sm shadow-[2px_2px_0px_#1c1b1b] hover:shadow-[1px_1px_0px_#1c1b1b] hover:translate-x-[1px] hover:translate-y-[1px] active:shadow-none active:translate-x-[2px] active:translate-y-[2px] transition-all cursor-pointer"
-                    onClick={copyMessage}
-                    type="button"
-                  >
-                    <span className="material-symbols-outlined text-[16px]">
-                      {copiedMsg ? "done" : "chat"}
-                    </span>
-                    <span>{copiedMsg ? "Copied!" : "Copy Message"}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Bottom Next CTA Link */}
-            <div className="pt-4 flex items-center justify-between">
-              <span className="font-body-sm text-body-sm text-secondary">Everything configured smoothly.</span>
-              <Link
-                className="group inline-flex items-center gap-2 font-headline-sm text-headline-sm text-on-surface hover:text-primary transition-colors font-serif font-bold"
-                href="/dashboard"
-              >
-                <span>Continue to Dashboard</span>
-                <span className="material-symbols-outlined text-[20px] group-hover:translate-x-1 transition-transform">
-                  arrow_forward
-                </span>
-              </Link>
-            </div>
+            )}
           </div>
         </div>
       </main>

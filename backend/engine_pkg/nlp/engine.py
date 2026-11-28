@@ -380,15 +380,31 @@ class SandeshNLPEngine:
 
 _engine_singleton = None
 
+INTENT_TO_TAG = {
+    "emergency_medical": "Emergency",
+    "urgent_delivery": "Urgent",
+    "family_checkin": "Family",
+    "schedule_callback": "Callback",
+    "ask_location_status": "Location",
+    "spam_deflection": "Spam",
+    "general_query": "General",
+}
+
 def get_engine() -> SandeshNLPEngine:
     global _engine_singleton
     if _engine_singleton is None:
         _engine_singleton = SandeshNLPEngine()
     return _engine_singleton
 
-def process_with_nlp(text: str, session_id: str = "") -> str:
+def process_with_nlp_structured(text: str, session_id: str = "") -> Dict[str, Any]:
     engine = get_engine()
     result = engine.process(text, session_id)
+    intent = result.get("intent", "general_query")
+    result["tag"] = INTENT_TO_TAG.get(intent, "General")
+    return result
+
+def process_with_nlp(text: str, session_id: str = "") -> str:
+    result = process_with_nlp_structured(text, session_id)
     return result["response"]
 
 

@@ -25,12 +25,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Database setup (SQLite in-memory with optional MONGODB_URI)
-DATABASE_URL = os.getenv("MONGODB_URI", None)
-if DATABASE_URL:
-    # Would use Motor/MongoDB, but using SQLite for zero-external-keys mode
-    DATABASE_URL = "file:memory_db?cache=shared"
-conn = sqlite3.connect(DATABASE_URL or ":memory:", check_same_thread=False)
+# Database setup (Persistent local SQLite file)
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandesh.db")
+conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+conn.row_factory = sqlite3.Row
+
 conn.execute("""
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -48,7 +47,7 @@ CREATE TABLE IF NOT EXISTS owner_profile (
     handle TEXT PRIMARY KEY,
     name TEXT,
     context TEXT,
-    languages TEXT DEFAULT '["en"]',
+    languages TEXT DEFAULT '["English", "Kannada", "Hindi"]',
     created_at TEXT
 )
 """)
@@ -56,23 +55,116 @@ conn.execute("""
 CREATE TABLE IF NOT EXISTS call_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT,
-    caller_language TEXT,
+    caller_name TEXT DEFAULT 'Caller',
+    call_type TEXT DEFAULT 'inbound',
+    tag TEXT DEFAULT 'General',
+    caller_language TEXT DEFAULT 'en',
     transcript TEXT,
     summary TEXT,
     timestamp TEXT,
-    duration INTEGER
+    duration INTEGER DEFAULT 0
+)
+""")
+conn.execute("""
+CREATE TABLE IF NOT EXISTS outbound_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT UNIQUE,
+    recipient TEXT,
+    directive TEXT,
+    delivery_mode TEXT,
+    scheduled_time TEXT,
+    status TEXT DEFAULT 'Pending',
+    created_at TEXT
+)
+""")
+conn.execute("""
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT,
+    title TEXT,
+    summary TEXT,
+    tag TEXT DEFAULT 'General',
+    call_type TEXT DEFAULT 'inbound',
+    caller_name TEXT DEFAULT 'Caller',
+    is_read INTEGER DEFAULT 0,
+    created_at TEXT
 )
 """)
 conn.commit()
 
-# Default demo owner profile
+# Default demo owner profile & sample data
 def seed_demo_owner():
     existing = conn.execute("SELECT * FROM owner_profile WHERE handle = ?", ("ganesh",)).fetchone()
     if not existing:
         conn.execute(
             "INSERT INTO owner_profile (handle, name, context, languages, created_at) VALUES (?, ?, ?, ?, ?)",
-            ("ganesh", "Ganesh", "In lab till 5 PM", "['en', 'kn']", datetime.utcnow().isoformat())
+            ("ganesh", "Ganesh", "In college lab till 5:00 PM", json.dumps(["English", "Kannada", "Hindi"]), datetime.utcnow().isoformat())
         )
+        conn.commit()
+
+    hist_count = conn.execute("SELECT COUNT(*) FROM call_history").fetchone()[0]
+    if hist_count == 0:
+        now = datetime.utcnow()
+        demo_calls = [
+            (
+                "demo-urgent-01",
+                "Delivery Partner • Main Gate",
+                "inbound",
+                "Urgent",
+                "hi",
+                json.dumps([
+                    {"sender": "Agent", "text": "Namaste, you have reached Sandesh assistant for Ganesh. How can I assist you right now?"},
+                    {"sender": "Caller", "text": "Bhaiya courier package hai Blue Dart se. Main gate pe khada hoon security cabin ke paas. Jaldi aao 3:45 se pehle, nahi to return ho jayega."},
+                    {"sender": "Agent", "text": "Noted. Ganesh has been notified with high priority. Please hand it to Security Guard Ramu if urgent."}
+                ]),
+                "Waiting at the college main gate with an urgent Blue Dart parcel requiring signature before 3:45 PM.",
+                (now - timedelta(minutes=25)).isoformat(),
+                42,
+            ),
+            (
+                "demo-family-02",
+                "Amma",
+                "inbound",
+                "Family",
+                "hi",
+                json.dumps([
+                    {"sender": "Caller", "text": "Beta Ganesh, lab pahunch gaye kya? Khana khaya theek se?"},
+                    {"sender": "Agent", "text": "Namaste Amma ji, Ganesh abhi lab session mein hain. Unka session 5:15 PM ko khatam hoga. Kya main unhe callback set kar doon?"},
+                    {"sender": "Caller", "text": "Haan beta, bol do 5:15 baje aaram se call back kar le."}
+                ]),
+                "Checked if you reached the robotics lab safely and had lunch. Agreed to a callback after lab ends at 5:15 PM.",
+                (now - timedelta(hours=1)).isoformat(),
+                36,
+            ),
+            (
+                "out-84a9",
+                "Ravi",
+                "outbound",
+                "Callback",
+                "en",
+                json.dumps([
+                    {"sender": "Agent", "text": "Hello Ravi, this is Ganesh's Sandesh assistant. Ganesh wanted to remind you about sharing the project build before 8:00 PM."},
+                    {"sender": "Caller", "text": "Hey! Yes, I am wrapping up the tests now. Will push by 8:00 PM sharp."},
+                    {"sender": "Agent", "text": "Great, I have noted that down for Ganesh. Have a good evening!"}
+                ]),
+                "Delivered reminder about pushing the frontend code to the main repository. Ravi confirmed upload by 8:00 PM.",
+                (now - timedelta(hours=18)).isoformat(),
+                29,
+            ),
+        ]
+        for c in demo_calls:
+            conn.execute(
+                """INSERT INTO call_history
+                   (session_id, caller_name, call_type, tag, caller_language, transcript, summary, timestamp, duration)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                c
+            )
+            conn.execute(
+                """INSERT INTO notifications
+                   (session_id, title, summary, tag, call_type, caller_name, is_read, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 0, ?)""",
+                (c[0], f"{c[3]} Call • {c[1]}", c[6], c[3], c[2], c[1], c[7])
+            )
         conn.commit()
 
 seed_demo_owner()
@@ -541,15 +633,198 @@ class NLPProcessRequest(BaseModel):
     text: str
     session_id: Optional[str] = ""
 
+class OwnerProfileRequest(BaseModel):
+    handle: str
+    name: str
+    context: str
+    languages: List[str] = Field(default=["English", "Kannada", "Hindi"])
+
+class OutboundCreateRequest(BaseModel):
+    recipient: str
+    directive: str
+    delivery_mode: str = "schedule"  # now, schedule, on_visit
+    scheduled_time: Optional[str] = None
+
+class SaveHistoryRequest(BaseModel):
+    session_id: str
+    caller_name: Optional[str] = "Caller"
+    call_type: Optional[str] = "inbound"
+    tag: Optional[str] = "General"
+    caller_language: Optional[str] = "en"
+    transcript: List[Dict[str, str]] = Field(default_factory=list)
+    summary: str
+    duration: int = 0
+
 @app.post("/api/nlp/process")
 async def nlp_process_endpoint(req: NLPProcessRequest):
     """Direct HTTP endpoint for processing text with IndicBERT ONNX model"""
-    reply = await process_text(req.text, req.session_id or "")
+    try:
+        from engine_pkg.nlp.engine import process_with_nlp_structured
+        res = process_with_nlp_structured(req.text, req.session_id or "")
+        return {
+            "text": req.text,
+            "response": res.get("response", ""),
+            "intent": res.get("intent", "general_query"),
+            "tag": res.get("tag", "General"),
+            "language": res.get("language", "en"),
+            "slots": res.get("slots", {}),
+            "model": res.get("model", "IndicBERTv2-ONNX"),
+            "session_id": req.session_id
+        }
+    except Exception as e:
+        reply = await process_text(req.text, req.session_id or "")
+        return {
+            "text": req.text,
+            "response": reply,
+            "intent": "general_query",
+            "tag": "General",
+            "language": "en",
+            "slots": {},
+            "model": "Rule-Fallback",
+            "session_id": req.session_id
+        }
+
+@app.post("/api/owner/profile")
+async def save_owner_profile(req: OwnerProfileRequest):
+    """Save or update owner profile from the 5-step setup journey"""
+    clean_handle = req.handle.strip().lower() or "ganesh"
+    conn.execute(
+        """INSERT OR REPLACE INTO owner_profile (handle, name, context, languages, created_at)
+           VALUES (?, ?, ?, ?, ?)""",
+        (clean_handle, req.name.strip(), req.context.strip(), json.dumps(req.languages), datetime.utcnow().isoformat())
+    )
+    conn.commit()
     return {
-        "text": req.text,
-        "response": reply,
-        "session_id": req.session_id
+        "success": True,
+        "handle": clean_handle,
+        "name": req.name.strip(),
+        "context": req.context.strip(),
+        "languages": req.languages
     }
+
+@app.get("/api/owner/profile/{handle}")
+async def get_owner_profile(handle: str):
+    """Fetch owner profile by handle"""
+    row = conn.execute("SELECT * FROM owner_profile WHERE handle = ?", (handle.lower(),)).fetchone()
+    if not row:
+        row = conn.execute("SELECT * FROM owner_profile ORDER BY created_at DESC LIMIT 1").fetchone()
+    if not row:
+        return {"handle": handle, "name": handle.capitalize(), "context": "Busy right now", "languages": ["English", "Kannada", "Hindi"]}
+    try:
+        langs = json.loads(row["languages"]) if isinstance(row["languages"], str) else row["languages"]
+    except Exception:
+        langs = ["English", "Kannada", "Hindi"]
+    return {
+        "handle": row["handle"],
+        "name": row["name"],
+        "context": row["context"],
+        "languages": langs,
+        "created_at": row["created_at"]
+    }
+
+@app.get("/api/owner/profile")
+async def get_latest_owner_profile():
+    """Fetch latest owner profile"""
+    return await get_owner_profile("ganesh")
+
+@app.post("/api/outbound/create")
+async def create_outbound_call(req: OutboundCreateRequest):
+    """Create a scheduled, immediate, or on-visit outbound voice link"""
+    session_id = f"out-{uuid.uuid4().hex[:6]}"
+    now_iso = datetime.utcnow().isoformat()
+    conn.execute(
+        """INSERT INTO outbound_calls (session_id, recipient, directive, delivery_mode, scheduled_time, status, created_at)
+           VALUES (?, ?, ?, ?, ?, 'Pending', ?)""",
+        (session_id, req.recipient, req.directive, req.delivery_mode, req.scheduled_time or "Immediate", now_iso)
+    )
+    # Also register in sessions table so /call/[sessionId] can look up context
+    expires_at = (datetime.utcnow() + timedelta(hours=24)).isoformat()
+    conn.execute(
+        """INSERT OR REPLACE INTO sessions (session_id, in_token, out_token, created_at, owner_handle, status, expires_at, call_data)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?)""",
+        (
+            session_id,
+            f"in_{uuid.uuid4().hex[:8]}",
+            session_id,
+            now_iso,
+            "ganesh",
+            expires_at,
+            json.dumps({"recipient": req.recipient, "directive": req.directive, "delivery_mode": req.delivery_mode, "scheduled_time": req.scheduled_time})
+        )
+    )
+    conn.commit()
+    return {
+        "success": True,
+        "session_id": session_id,
+        "recipient": req.recipient,
+        "directive": req.directive,
+        "delivery_mode": req.delivery_mode,
+        "scheduled_time": req.scheduled_time,
+        "status": "Pending"
+    }
+
+@app.get("/api/outbound/list")
+async def list_outbound_calls():
+    """List outbound call links"""
+    rows = conn.execute("SELECT * FROM outbound_calls ORDER BY id DESC LIMIT 20").fetchall()
+    return {
+        "items": [dict(r) for r in rows]
+    }
+
+@app.post("/api/history/save")
+async def save_full_call_history(req: SaveHistoryRequest):
+    """Save completed call transcript, summary, and tag + emit post-call notification"""
+    now_iso = datetime.utcnow().isoformat()
+    transcript_json = json.dumps(req.transcript)
+    conn.execute(
+        """INSERT INTO call_history
+           (session_id, caller_name, call_type, tag, caller_language, transcript, summary, timestamp, duration)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (req.session_id, req.caller_name, req.call_type, req.tag, req.caller_language, transcript_json, req.summary, now_iso, req.duration)
+    )
+    conn.execute(
+        """INSERT INTO notifications
+           (session_id, title, summary, tag, call_type, caller_name, is_read, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?)""",
+        (req.session_id, f"{req.tag} Call • {req.caller_name}", req.summary, req.tag, req.call_type, req.caller_name, now_iso)
+    )
+    conn.execute("UPDATE outbound_calls SET status = 'Resolved' WHERE session_id = ?", (req.session_id,))
+    conn.commit()
+    return {"success": True, "session_id": req.session_id}
+
+@app.get("/api/history")
+async def get_call_history():
+    """Get unified call history (inbound + outbound)"""
+    rows = conn.execute("SELECT * FROM call_history ORDER BY id DESC LIMIT 50").fetchall()
+    items = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item["transcript"] = json.loads(item["transcript"]) if item["transcript"] else []
+        except Exception:
+            item["transcript"] = [{"sender": "Log", "text": str(item["transcript"])}]
+        items.append(item)
+    return {"items": items}
+
+@app.get("/api/notifications")
+async def get_notifications():
+    """Get post-class/post-call notifications"""
+    rows = conn.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT 50").fetchall()
+    items = [dict(r) for r in rows]
+    unread = sum(1 for i in items if not i["is_read"])
+    return {"items": items, "unread_count": unread}
+
+@app.post("/api/notifications/{notif_id}/read")
+async def mark_notification_read(notif_id: int):
+    conn.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notif_id,))
+    conn.commit()
+    return {"success": True}
+
+@app.post("/api/notifications/read-all")
+async def mark_all_notifications_read():
+    conn.execute("UPDATE notifications SET is_read = 1")
+    conn.commit()
+    return {"success": True}
 
 # Root endpoint
 @app.get("/")
