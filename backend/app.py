@@ -826,6 +826,44 @@ async def mark_all_notifications_read():
     conn.commit()
     return {"success": True}
 
+class TTSRequest(BaseModel):
+    text: str
+    language: str = "English"
+    gender: str = "female"  # "female" or "male"
+
+VOICE_MAP = {
+    "English": {"female": "en-IN-NeerjaNeural", "male": "en-IN-PrabhatNeural"},
+    "Kannada": {"female": "kn-IN-SapnaNeural", "male": "kn-IN-GaganNeural"},
+    "Hindi": {"female": "hi-IN-SwaraNeural", "male": "hi-IN-MadhurNeural"},
+    "Tamil": {"female": "ta-IN-PallaviNeural", "male": "ta-IN-ValluvarNeural"},
+    "Telugu": {"female": "te-IN-ShrutiNeural", "male": "te-IN-MohanNeural"},
+    "Marathi": {"female": "mr-IN-AarohiNeural", "male": "mr-IN-ManoharNeural"},
+}
+
+@app.post("/api/tts")
+async def synthesize_tts(req: TTSRequest):
+    """Free Microsoft Edge Neural TTS with Male & Female Indian voice selection (Zero API Key)"""
+    import edge_tts
+    import re
+    from fastapi.responses import Response
+
+    clean_text = re.sub(r"^\[[A-Z]+\]\s*", "", req.text).strip()
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Empty text")
+
+    lang_voices = VOICE_MAP.get(req.language, VOICE_MAP["English"])
+    voice_name = lang_voices.get(req.gender.lower(), lang_voices["female"])
+
+    try:
+        communicate = edge_tts.Communicate(clean_text, voice_name)
+        audio_bytes = bytearray()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio_bytes.extend(chunk["data"])
+        return Response(content=bytes(audio_bytes), media_type="audio/mpeg")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"TTS error: {e}")
+
 # Root endpoint
 @app.get("/")
 async def root():

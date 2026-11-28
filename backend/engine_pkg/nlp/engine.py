@@ -337,9 +337,16 @@ class SandeshNLPEngine:
                     {"input_ids": input_ids, "attention_mask": attn_mask}
                 )
                 intent_logits = outputs[0][0]
-                intent_id = int(np.argmax(intent_logits))
+                probs = np.exp(intent_logits - np.max(intent_logits))
+                probs = probs / np.sum(probs)
+                intent_id = int(np.argmax(probs))
                 intent = self.metadata["id2intent"].get(str(intent_id), "general_query")
-                confidence = float(np.max(np.exp(intent_logits) / np.sum(np.exp(intent_logits))))
+                confidence = float(np.max(probs))
+
+                # Hybrid safeguard: if ONNX confidence is below 0.80 or explicit spam/emergency keyword matched, use rule intent
+                rule_intent, _ = self.fallback_classifier.classify(normalized)
+                if rule_intent in ("spam_deflection", "emergency_medical") or (confidence < 0.80 and rule_intent != "general_query"):
+                    intent = rule_intent
 
                 # Parse BIO slots from slot_logits
                 slot_logits = outputs[1][0]

@@ -36,6 +36,7 @@ export default function CallPage({
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [callerLang, setCallerLang] = useState("English");
+  const [voiceGender, setVoiceGender] = useState<"female" | "male">("female");
   const [showNotes, setShowNotes] = useState(false);
   const [noteText, setNoteText] = useState("");
   const [notesSaved, setNotesSaved] = useState(false);
@@ -52,6 +53,7 @@ export default function CallPage({
   const [isProcessing, setIsProcessing] = useState(false);
 
   const recognitionRef = useRef<any>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
 
   // Call timer
@@ -88,17 +90,65 @@ export default function CallPage({
     return `${mins}:${secs}`;
   };
 
-  const speakText = (text: string, langLabel: string) => {
-    if (!isSpeaker || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const clean = text.replace(/^\[[A-Z]+\]\s*/, "");
-    const utter = new SpeechSynthesisUtterance(clean);
-    utter.lang = LANG_CODES[langLabel] || "en-IN";
-    utter.rate = 1.04;
-    utter.onstart = () => setIsSpeaking(true);
-    utter.onend = () => setIsSpeaking(false);
-    utter.onerror = () => setIsSpeaking(false);
-    window.speechSynthesis.speak(utter);
+  const stopAllAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  };
+
+  const speakText = async (text: string, langLabel: string, genderOverride?: "female" | "male") => {
+    if (!isSpeaker || typeof window === "undefined") return;
+    stopAllAudio();
+    const clean = text.replace(/^\[[A-Z]+\]\s*/, "").trim();
+    if (!clean) return;
+    const chosenGender = genderOverride || voiceGender;
+
+    try {
+      setIsSpeaking(true);
+      const res = await fetch(`${getApiBase()}/api/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: clean,
+          language: langLabel,
+          gender: chosenGender,
+        }),
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audioRef.current = audio;
+        audio.onended = () => {
+          setIsSpeaking(false);
+          URL.revokeObjectURL(url);
+        };
+        audio.onerror = () => {
+          setIsSpeaking(false);
+        };
+        await audio.play();
+        return;
+      }
+    } catch {
+      // Fall back to browser speechSynthesis
+    }
+
+    if ("speechSynthesis" in window) {
+      const utter = new SpeechSynthesisUtterance(clean);
+      utter.lang = LANG_CODES[langLabel] || "en-IN";
+      utter.rate = 1.04;
+      utter.onstart = () => setIsSpeaking(true);
+      utter.onend = () => setIsSpeaking(false);
+      utter.onerror = () => setIsSpeaking(false);
+      window.speechSynthesis.speak(utter);
+    } else {
+      setIsSpeaking(false);
+    }
   };
 
   const toggleMicListen = () => {
@@ -116,8 +166,7 @@ export default function CallPage({
     }
 
     if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
+      stopAllAudio();
     }
 
     const rec = new SpeechRec();
@@ -229,9 +278,8 @@ export default function CallPage({
   const handleSpeakerToggle = () => {
     const next = !isSpeaker;
     setIsSpeaker(next);
-    if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
+    if (!next) {
+      stopAllAudio();
     }
   };
 
@@ -303,19 +351,39 @@ export default function CallPage({
               </div>
             </div>
 
-            {/* Language Selector */}
+            {/* Language & Voice Gender Selector */}
             {!callEnded && (
-              <div className="mt-2.5 flex items-center gap-2">
-                <span className="text-xs font-label-sm text-secondary">Language:</span>
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
                 <select
                   value={callerLang}
                   onChange={(e) => setCallerLang(e.target.value)}
-                  className="bg-surface-container-low border border-[#E6E6E2] rounded-full px-3 py-1 text-xs font-semibold text-on-surface min-h-[32px]"
+                  className="bg-surface-container-low border border-[#E6E6E2] rounded-full px-3 py-1 text-xs font-semibold text-on-surface min-h-[34px]"
+                  aria-label="Caller Language"
                 >
                   {Object.keys(LANG_CODES).map((l) => (
                     <option key={l} value={l}>{l}</option>
                   ))}
                 </select>
+                <div className="inline-flex rounded-full bg-surface-container-low border border-[#E6E6E2] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setVoiceGender("female")}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                      voiceGender === "female" ? "bg-primary-container text-white" : "text-secondary"
+                    }`}
+                  >
+                    Female Voice
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceGender("male")}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                      voiceGender === "male" ? "bg-inverse-surface text-white" : "text-secondary"
+                    }`}
+                  >
+                    Male Voice
+                  </button>
+                </div>
               </div>
             )}
 
