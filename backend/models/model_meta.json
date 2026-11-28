@@ -1,0 +1,44 @@
+{
+  "model_name": "ai4bharat/IndicBERTv2-MLM-only",
+  "max_sequence_length": 64,
+  "intents": [
+    "urgent_delivery",
+    "emergency_medical",
+    "schedule_callback",
+    "ask_location_status",
+    "family_checkin",
+    "spam_deflection",
+    "general_query"
+  ],
+  "slots": [
+    "O",
+    "B-time",
+    "I-time",
+    "B-location",
+    "I-location",
+    "B-person",
+    "I-person",
+    "B-parcel",
+    "I-parcel"
+  ],
+  "id2intent": {
+    "0": "urgent_delivery",
+    "1": "emergency_medical",
+    "2": "schedule_callback",
+    "3": "ask_location_status",
+    "4": "family_checkin",
+    "5": "spam_deflection",
+    "6": "general_query"
+  },
+  "id2slot": {
+    "0": "O",
+    "1": "B-time",
+    "2": "I-time",
+    "3": "B-location",
+    "4": "I-location",
+    "5": "B-person",
+    "6": "I-person",
+    "7": "B-parcel",
+    "8": "I-parcel"
+  }
+}
