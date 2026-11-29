@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import Header from "@/components/Header";
@@ -20,15 +20,10 @@ const LANG_CODES: Record<string, string> = {
   "Telugu": "te-IN",
 };
 
-export default function CallPage({
-  params,
-}: {
-  params: { sessionId: string };
-}) {
+function CallRoomInner({ sessionId }: { sessionId: string }) {
   const searchParams = useSearchParams();
-  const ownerName = searchParams.get("owner") || "Ganesh";
-  const callType = searchParams.get("type") === "outbound" || params.sessionId.startsWith("out-") ? "outbound" : "inbound";
-  const sessionId = params.sessionId || "live-session";
+  const [ownerName, setOwnerName] = useState(searchParams.get("owner") || "Ganesh");
+  const callType = searchParams.get("type") === "outbound" || sessionId.startsWith("out-") ? "outbound" : "inbound";
 
   const [seconds, setSeconds] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
@@ -65,10 +60,41 @@ export default function CallPage({
     return () => clearInterval(interval);
   }, [callEnded]);
 
-  // Greet caller aloud on mount
+  // Load session details (outbound directive / owner handle) if opened directly on another phone
   useEffect(() => {
-    speakText(turns[0].text, "English");
+    let active = true;
+    const loadSession = async () => {
+      try {
+        const res = await fetch(`${getApiBase()}/api/sessions/${sessionId}`);
+        if (res.ok && active) {
+          const data = await res.json();
+          if (data.owner_handle) {
+            const profRes = await fetch(`${getApiBase()}/api/owner/profile/${data.owner_handle}`);
+            if (profRes.ok && active) {
+              const prof = await profRes.json();
+              if (prof.name) setOwnerName(prof.name);
+            }
+          }
+          if (data.call_data) {
+            const cd = typeof data.call_data === "string" ? JSON.parse(data.call_data) : data.call_data;
+            if (cd.directive) {
+              const greeting = `Namaste${cd.recipient ? " " + cd.recipient : ""}! ${cd.directive}`;
+              setTurns([{ sender: "Assistant", text: greeting }]);
+              speakText(greeting, "English");
+              return;
+            }
+          }
+        }
+      } catch {
+        // Fallback greeting
+      }
+      if (active) {
+        speakText(turns[0].text, "English");
+      }
+    };
+    loadSession();
     return () => {
+      active = false;
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
@@ -78,7 +104,7 @@ export default function CallPage({
         } catch {}
       }
     };
-  }, []);
+  }, [sessionId]);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -585,5 +611,17 @@ export default function CallPage({
       </main>
       <Footer />
     </>
+  );
+}
+
+export default function CallPage({
+  params,
+}: {
+  params: { sessionId: string };
+}) {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-surface flex items-center justify-center p-6 font-label-md text-secondary">Connecting voice room...</div>}>
+      <CallRoomInner sessionId={params.sessionId || "live-session"} />
+    </Suspense>
   );
 }

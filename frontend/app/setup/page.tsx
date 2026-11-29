@@ -56,11 +56,17 @@ export default function SetupPage() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
 
+  const [liveOrigin, setLiveOrigin] = useState("");
   const recognitionRef = useRef<any>(null);
 
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      setLiveOrigin(window.location.origin);
+    }
+  }, []);
+
   const cleanHandle = handle.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "ganesh";
-  const liveOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
-  const shareableUrl = `${liveOrigin}/c/${cleanHandle}`;
+  const shareableUrl = liveOrigin ? `${liveOrigin}/c/${cleanHandle}` : `/c/${cleanHandle}`;
   const displayUrl = `sandesh.ai/c/${cleanHandle}`;
   const rejectionMessage = `I'm currently ${context.toLowerCase()}. Please speak with my Sandesh AI assistant or book a callback here: ${shareableUrl}`;
 

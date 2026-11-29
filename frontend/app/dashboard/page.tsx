@@ -35,9 +35,16 @@ export default function DashboardPage() {
   const [copiedOutbound, setCopiedOutbound] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
-  const outboundShareUrl = `${origin}/call/${generatedSessionId}`;
-  const permanentShareUrl = `${origin}/c/${ownerHandle}`;
+  const [origin, setOrigin] = useState("");
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      setOrigin(window.location.origin);
+    }
+  }, []);
+
+  const outboundShareUrl = origin ? `${origin}/call/${generatedSessionId}` : `/call/${generatedSessionId}`;
+  const permanentShareUrl = origin ? `${origin}/c/${ownerHandle}` : `/c/${ownerHandle}`;
 
   const presets: Record<string, string> = {
     "Available": "“Available for calls. Feel free to connect directly.”",
