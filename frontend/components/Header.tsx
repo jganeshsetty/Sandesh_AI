@@ -10,9 +10,29 @@ export default function Header() {
   const isLanding = pathname === "/";
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [flow, setFlow] = useState<"option1" | "option2">("option1");
 
   useEffect(() => {
     setMobileMenuOpen(false);
+    if (typeof window === "undefined") return;
+
+    const params = new URLSearchParams(window.location.search);
+    const urlFlow = params.get("flow");
+
+    if (pathname.startsWith("/setup") || pathname.startsWith("/c/")) {
+      setFlow("option1");
+      sessionStorage.setItem("sandesh_flow", "option1");
+    } else if (pathname.startsWith("/dashboard")) {
+      setFlow("option2");
+      sessionStorage.setItem("sandesh_flow", "option2");
+    } else if (urlFlow === "option1" || urlFlow === "option2") {
+      setFlow(urlFlow);
+      sessionStorage.setItem("sandesh_flow", urlFlow);
+    } else {
+      const saved = sessionStorage.getItem("sandesh_flow");
+      if (saved === "option2") setFlow("option2");
+      else setFlow("option1");
+    }
   }, [pathname]);
 
   useEffect(() => {
@@ -46,13 +66,19 @@ export default function Header() {
     { href: "#faq", label: "FAQ" },
   ];
 
-  const appLinks = [
-    { href: "/main", label: "Main Hub" },
-    { href: "/setup", label: "Setup Link" },
-    { href: "/dashboard", label: "Call / Schedule" },
-    { href: "/call-history", label: "Call History" },
-    { href: "/notifications", label: "Notifications", badge: unreadCount },
+  const option1Links = [
+    { href: "/setup", label: "Setup", match: "/setup" },
+    { href: "/call-history?flow=option1", label: "Call History", match: "/call-history" },
+    { href: "/notifications?flow=option1", label: "Notifications", match: "/notifications", badge: unreadCount },
   ];
+
+  const option2Links = [
+    { href: "/dashboard", label: "Make / Schedule Call", match: "/dashboard" },
+    { href: "/call-history?flow=option2", label: "Call History", match: "/call-history" },
+    { href: "/notifications?flow=option2", label: "Notifications", match: "/notifications", badge: unreadCount },
+  ];
+
+  const activeAppLinks = flow === "option2" ? option2Links : option1Links;
 
   const handleSmoothScroll = (e: React.MouseEvent<HTMLAnchorElement>, href: string) => {
     if (!href.startsWith("#")) return;
@@ -74,7 +100,7 @@ export default function Header() {
           <img
             src="/logo.jpg"
             alt="Sandesh AI Logo"
-            className="w-10 h-10 rounded-full object-cover border-2 border-on-surface shadow-[2px_2px_0px_#141414] group-hover:scale-105 transition-transform"
+            className="w-10 h-10 rounded-full object-cover border-2 border-on-surface shadow-[2px_2px_0px_#141414] group-hover:-translate-y-0.5 group-hover:scale-105 transition-all duration-200"
           />
           <span className="font-headline-md text-[22px] sm:text-headline-md font-bold tracking-tight text-on-surface group-hover:text-primary transition-colors">
             Sandesh AI
@@ -82,20 +108,20 @@ export default function Header() {
         </Link>
 
         {/* Desktop Nav */}
-        <nav className="hidden lg:flex items-center gap-5 xl:gap-7">
+        <nav className="hidden lg:flex items-center gap-6 xl:gap-8">
           {isLanding
             ? landingLinks.map((item) => (
                 <a
                   key={item.href}
                   href={item.href}
                   onClick={(e) => handleSmoothScroll(e, item.href)}
-                  className="font-label-md text-label-md text-on-surface-variant hover:text-primary transition-colors py-1 cursor-pointer"
+                  className="font-label-md text-label-md text-on-surface-variant hover:text-primary hover:-translate-y-0.5 transition-all duration-200 py-1 cursor-pointer"
                 >
                   {item.label}
                 </a>
               ))
-            : appLinks.map((item) => {
-                const isActive = pathname === item.href;
+            : activeAppLinks.map((item) => {
+                const isActive = pathname === item.match;
                 return (
                   <Link
                     key={item.href}
@@ -122,7 +148,7 @@ export default function Header() {
           {!isLanding ? (
             <>
               <Link
-                href="/notifications"
+                href={`/notifications?flow=${flow}`}
                 className="lg:hidden relative w-11 h-11 rounded-full bg-surface-container-lowest border border-[#E6E6E2] flex items-center justify-center text-on-surface hover:bg-surface-container-low transition-colors"
                 aria-label="Notifications"
               >
@@ -134,17 +160,17 @@ export default function Header() {
                 )}
               </Link>
               <Link
-                href="/main"
-                className="hidden sm:inline-flex items-center justify-center font-label-md text-label-md px-5 py-2.5 min-h-[44px] rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] hover:shadow-[1px_1px_0px_#141414] hover:translate-x-[1px] hover:translate-y-[1px] active:shadow-none transition-all"
+                href="/"
+                className="hidden sm:inline-flex items-center justify-center font-label-sm px-4 py-2 min-h-[40px] rounded-full bg-surface-container-lowest text-on-surface border border-on-surface hover:bg-surface-container-low transition-all"
               >
-                Workspace →
+                ← Landing Page
               </Link>
             </>
           ) : (
             <a
               href="#enter-options"
               onClick={(e) => handleSmoothScroll(e, "#enter-options")}
-              className="hidden sm:inline-flex items-center justify-center font-label-md text-label-md px-5 py-2.5 min-h-[44px] rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] hover:shadow-[1px_1px_0px_#141414] hover:translate-x-[1px] hover:translate-y-[1px] active:shadow-none transition-all cursor-pointer"
+              className="hidden sm:inline-flex items-center justify-center font-label-md text-label-md px-5 py-2.5 min-h-[44px] rounded-full bg-primary-container text-white border-2 border-on-surface shadow-[2px_2px_0px_#141414] hover:-translate-y-1 hover:shadow-[4px_4px_0px_#141414] active:translate-y-0 active:shadow-none transition-all duration-200 cursor-pointer"
             >
               Get Started ↓
             </a>
@@ -180,8 +206,8 @@ export default function Header() {
                   <span className="material-symbols-outlined text-[18px] text-secondary">south</span>
                 </a>
               ))
-            : appLinks.map((item) => {
-                const isActive = pathname === item.href;
+            : activeAppLinks.map((item) => {
+                const isActive = pathname === item.match;
                 return (
                   <Link
                     key={item.href}

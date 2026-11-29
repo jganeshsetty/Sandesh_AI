@@ -538,10 +538,10 @@ export default function SetupPage() {
                     <span>Test My Voice Link Now</span>
                   </Link>
                   <Link
-                    href="/dashboard"
+                    href="/call-history?flow=option1"
                     className="flex-1 min-h-[48px] px-6 py-3 rounded-full bg-surface-container-lowest text-on-surface font-label-md border-2 border-on-surface shadow-[3px_3px_0px_#141414] flex items-center justify-center gap-2"
                   >
-                    <span>Go to Call &amp; Schedule</span>
+                    <span>View Call History</span>
                     <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
                   </Link>
                 </div>

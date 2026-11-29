@@ -196,23 +196,19 @@ END:VCALENDAR`;
 
           {/* Two-Column Workspace */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
-            {/* Left Column (5 Cols): Availability & Permanent Link */}
+            {/* Left Column (5 Cols): Availability & Calendar Quick Info */}
             <section className="lg:col-span-5 flex flex-col gap-6">
               <article className="bg-surface-container-lowest rounded-2xl p-5 sm:p-7 shadow-sm border border-[#E6E6E2]">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-2">
                   <h2 className="font-headline-md text-[22px] sm:text-headline-md text-on-surface font-serif font-bold">
                     Live Availability
                   </h2>
-                  <Link
-                    href="/setup"
-                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-secondary-container text-on-primary-container font-label-sm shadow-sm hover:opacity-90"
-                  >
-                    <span className="material-symbols-outlined text-[16px] text-primary">edit</span>
-                    <span>Edit Setup</span>
-                  </Link>
+                  <span className="px-3 py-1 rounded-full bg-[#FFF2EC] text-primary font-label-sm font-semibold">
+                    Outbound Mode
+                  </span>
                 </div>
                 <p className="font-body-sm text-secondary mt-1">
-                  Quickly switch what callers hear on your permanent link.
+                  Set your current availability context for outbound voice calls.
                 </p>
 
                 <div className="pt-4 flex flex-wrap gap-2">
@@ -250,31 +246,19 @@ END:VCALENDAR`;
                 </div>
               </article>
 
-              {/* Permanent Link Card */}
-              <article className="bg-inverse-surface rounded-2xl p-6 sm:p-7 text-inverse-on-surface shadow-md space-y-4">
+              {/* Quick Tip Card */}
+              <article className="bg-inverse-surface rounded-2xl p-6 sm:p-7 text-inverse-on-surface shadow-md space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="font-label-sm uppercase tracking-widest text-outline-variant">
-                    Your Permanent Rejection Link
+                    Outbound Call Engine
                   </span>
-                  <span className="material-symbols-outlined text-outline-variant text-[20px]">link</span>
+                  <span className="material-symbols-outlined text-primary-fixed text-[20px]">calendar_month</span>
                 </div>
-                <div className="bg-black/30 rounded-DEFAULT p-3 flex items-center justify-between gap-2">
-                  <span className="font-label-sm sm:font-label-md text-white truncate">
-                    {permanentShareUrl}
-                  </span>
-                  <button
-                    className="min-h-[40px] inline-flex items-center gap-1 px-4 py-1.5 rounded-full bg-primary-container text-white font-label-sm shadow-sm hover:opacity-95 cursor-pointer shrink-0"
-                    onClick={copyPerm}
-                    type="button"
-                  >
-                    <span className="material-symbols-outlined text-[14px]">
-                      {copiedPerm ? "done" : "content_copy"}
-                    </span>
-                    <span>{copiedPerm ? "Copied!" : "Copy"}</span>
-                  </button>
-                </div>
-                <p className="font-body-sm text-outline-variant">
-                  Every caller gets a fresh isolated voice room automatically.
+                <h3 className="font-headline-sm font-bold text-white">
+                  Shareable Voice Links
+                </h3>
+                <p className="font-body-sm text-outline-variant leading-relaxed">
+                  Every outbound link you create is isolated to that recipient. Check your Call History or Notifications anytime for their response.
                 </p>
               </article>
             </section>

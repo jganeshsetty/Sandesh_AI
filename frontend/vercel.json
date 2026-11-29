@@ -1,10 +1,5 @@
-services:
-  - type: web
-    name: sandesh-ai-frontend
-    env: node
-    plan: free
-    buildCommand: npm run build
-    startCommand: npx serve -s .next/output/static -l 3000
-    envVars:
-      NODE_ENV: production
-      WISPR_API_KEY: ""
+{
+  "framework": "nextjs",
+  "buildCommand": "npm run build",
+  "installCommand": "npm install"
+}

@@ -1,11 +1,26 @@
 "use client";
 
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 export default function Footer() {
   const pathname = usePathname();
   const isLanding = pathname === "/";
+  const [flow, setFlow] = useState<"option1" | "option2">("option1");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (pathname.startsWith("/setup") || pathname.startsWith("/c/")) {
+      setFlow("option1");
+    } else if (pathname.startsWith("/dashboard")) {
+      setFlow("option2");
+    } else {
+      const params = new URLSearchParams(window.location.search);
+      const urlFlow = params.get("flow") || sessionStorage.getItem("sandesh_flow");
+      setFlow(urlFlow === "option2" ? "option2" : "option1");
+    }
+  }, [pathname]);
 
   const handleSmoothScroll = (e: React.MouseEvent<HTMLAnchorElement>, href: string) => {
     if (!href.startsWith("#")) return;
@@ -44,7 +59,7 @@ export default function Footer() {
         {/* Navigation Column */}
         <div className="md:col-span-4 space-y-3">
           <p className="font-label-sm uppercase tracking-widest text-primary-fixed font-bold">
-            {isLanding ? "Explore Project" : "Workspace Navigation"}
+            {isLanding ? "Explore Project" : flow === "option2" ? "Call & Schedule" : "Voice Setup"}
           </p>
           <div className="grid grid-cols-2 gap-2.5 font-label-md text-sm text-surface-container">
             {isLanding ? (
@@ -56,14 +71,19 @@ export default function Footer() {
                 <a href="#how-to-use" onClick={(e) => handleSmoothScroll(e, "#how-to-use")} className="hover:text-primary-fixed transition-colors py-1">How to Use</a>
                 <a href="#faq" onClick={(e) => handleSmoothScroll(e, "#faq")} className="hover:text-primary-fixed transition-colors py-1">Privacy &amp; FAQ</a>
               </>
+            ) : flow === "option2" ? (
+              <>
+                <Link href="/dashboard" className="hover:text-primary-fixed transition-colors py-1">Make / Schedule Call</Link>
+                <Link href="/call-history?flow=option2" className="hover:text-primary-fixed transition-colors py-1">Call History</Link>
+                <Link href="/notifications?flow=option2" className="hover:text-primary-fixed transition-colors py-1">Notifications</Link>
+                <Link href="/" className="hover:text-primary-fixed transition-colors py-1">Landing Page</Link>
+              </>
             ) : (
               <>
-                <Link href="/" className="hover:text-primary-fixed transition-colors py-1">About Project</Link>
-                <Link href="/main" className="hover:text-primary-fixed transition-colors py-1">Main Hub</Link>
-                <Link href="/setup" className="hover:text-primary-fixed transition-colors py-1">Setup Link</Link>
-                <Link href="/dashboard" className="hover:text-primary-fixed transition-colors py-1">Call / Schedule</Link>
-                <Link href="/call-history" className="hover:text-primary-fixed transition-colors py-1">Call History</Link>
-                <Link href="/notifications" className="hover:text-primary-fixed transition-colors py-1">Notifications</Link>
+                <Link href="/setup" className="hover:text-primary-fixed transition-colors py-1">Setup</Link>
+                <Link href="/call-history?flow=option1" className="hover:text-primary-fixed transition-colors py-1">Call History</Link>
+                <Link href="/notifications?flow=option1" className="hover:text-primary-fixed transition-colors py-1">Notifications</Link>
+                <Link href="/" className="hover:text-primary-fixed transition-colors py-1">Landing Page</Link>
               </>
             )}
           </div>
