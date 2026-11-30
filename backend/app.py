@@ -1,4 +1,4 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
@@ -9,6 +9,7 @@ import re
 import os
 import urllib.parse
 from datetime import datetime, timedelta
+import httpx
 
 try:
     from dotenv import load_dotenv
@@ -57,6 +58,8 @@ class VoiceCommandRequest(BaseModel):
 class NLPProcessRequest(BaseModel):
     text: str
     session_id: Optional[str] = ""
+    owner_context: Optional[str] = ""
+    language: Optional[str] = ""
 
 class OwnerProfileRequest(BaseModel):
     handle: str
@@ -87,11 +90,17 @@ class TTSRequest(BaseModel):
 
 VOICE_MAP = {
     "English": {"female": "en-IN-NeerjaNeural", "male": "en-IN-PrabhatNeural"},
+    "en": {"female": "en-IN-NeerjaNeural", "male": "en-IN-PrabhatNeural"},
     "Kannada": {"female": "kn-IN-SapnaNeural", "male": "kn-IN-GaganNeural"},
+    "kn": {"female": "kn-IN-SapnaNeural", "male": "kn-IN-GaganNeural"},
     "Hindi": {"female": "hi-IN-SwaraNeural", "male": "hi-IN-MadhurNeural"},
+    "hi": {"female": "hi-IN-SwaraNeural", "male": "hi-IN-MadhurNeural"},
     "Tamil": {"female": "ta-IN-PallaviNeural", "male": "ta-IN-ValluvarNeural"},
+    "ta": {"female": "ta-IN-PallaviNeural", "male": "ta-IN-ValluvarNeural"},
     "Telugu": {"female": "te-IN-ShrutiNeural", "male": "te-IN-MohanNeural"},
+    "te": {"female": "te-IN-ShrutiNeural", "male": "te-IN-MohanNeural"},
     "Marathi": {"female": "mr-IN-AarohiNeural", "male": "mr-IN-ManoharNeural"},
+    "mr": {"female": "mr-IN-AarohiNeural", "male": "mr-IN-ManoharNeural"},
 }
 
 @app.on_event("startup")
@@ -244,33 +253,274 @@ def fallback_nlp_processing(text: str) -> str:
         return "Thanks for reaching out. I'll make sure this is marked appropriately."
     return "Thank you for your message. I'll review and get back to you."
 
+@app.post("/api/stt/transcribe")
+async def transcribe_audio(
+    audio: UploadFile = File(...),
+    language: str = Form("auto"),
+):
+    """
+    Fast Multilingual STT endpoint with zero local GPU/RAM overhead.
+    Primary: Groq whisper-large-v3-turbo (<300ms)
+    Secondary: Hugging Face Serverless Inference API
+    Returns 503 if both keys are missing or fail so frontend falls back to Browser Web Speech API.
+    """
+    audio_bytes = await audio.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio upload")
+
+    lang_code = (language or "auto").strip().lower()
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    hf_token = os.getenv("HF_TOKEN", "").strip()
+
+    # 1. Primary: Groq Whisper Large v3 Turbo
+    if groq_key:
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                files = {
+                    "file": (audio.filename or "audio.webm", audio_bytes, audio.content_type or "audio/webm"),
+                }
+                data: Dict[str, Any] = {"model": "whisper-large-v3-turbo"}
+                if lang_code and lang_code != "auto":
+                    data["language"] = lang_code
+
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {groq_key}"},
+                    data=data,
+                    files=files,
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    text = (payload.get("text") or "").strip()
+                    if text:
+                        return {"text": text, "provider": "groq"}
+        except Exception as e:
+            print(f"Groq STT error: {e}")
+
+    # 2. Secondary: Hugging Face Inference API
+    if hf_token:
+        hf_urls = [
+            "https://router.huggingface.co/hf-inference/models/openai/whisper-large-v3-turbo",
+            "https://api-inference.huggingface.co/models/openai/whisper-large-v3-turbo",
+        ]
+        for hf_url in hf_urls:
+            try:
+                async with httpx.AsyncClient(timeout=25.0) as client:
+                    resp = await client.post(
+                        hf_url,
+                        headers={
+                            "Authorization": f"Bearer {hf_token}",
+                            "Content-Type": audio.content_type or "audio/webm",
+                        },
+                        content=audio_bytes,
+                    )
+                    if resp.status_code == 200:
+                        payload = resp.json()
+                        text = (payload.get("text") or "").strip() if isinstance(payload, dict) else ""
+                        if text:
+                            return {"text": text, "provider": "huggingface"}
+            except Exception as e:
+                print(f"HF STT error ({hf_url}): {e}")
+
+    raise HTTPException(
+        status_code=503,
+        detail="Cloud STT unavailable (GROQ_API_KEY/HF_TOKEN not set or failed); use Browser Web Speech fallback.",
+    )
+
+
+def _clean_filler_fallback(raw_text: str) -> str:
+    cleaned = re.sub(r"\b(um+|uh+|ah+|erm+|like|matlab|andre)\b", "", raw_text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.-")
+    return cleaned or raw_text.strip()
+
+
+def _parse_llm_json(content: str) -> Optional[Dict[str, Any]]:
+    if not content:
+        return None
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        match = re.search(r"\{.*\}", text, flags=re.DOTALL)
+        if match:
+            try:
+                data = json.loads(match.group(0))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return None
+
+
+async def generate_wispr_llm_response(
+    raw_transcript: str,
+    detected_tag: str,
+    owner_context: str,
+    language: str,
+    fallback_reply: str,
+) -> Dict[str, Any]:
+    """
+    Single structured JSON LLM call (Groq llama-3.3-70b-versatile primary, HF Qwen2.5-7B-Instruct fallback)
+    producing cleaned_transcript, caller_reply, and 2 summary_bullets.
+    """
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    hf_token = os.getenv("HF_TOKEN", "").strip()
+
+    system_prompt = (
+        "You are Sandesh AI, a polite, concise multilingual Indian voice assistant.\n"
+        "Given raw speech transcript, detected urgency tag, owner's busy context, and caller language, "
+        "return STRICT JSON ONLY with exactly these 3 keys:\n"
+        '1. "cleaned_transcript": Wispr-Flow-style post-processed speech — remove filler words ("um", "uh", "like", "matlab", "andre"), '
+        "resolve mid-sentence self-corrections (e.g. 'reach by 5... actually no, 6 PM' -> 'I will reach by 6 PM.'), "
+        "fix punctuation, and preserve natural Indian English / Hinglish / regional phrasing.\n"
+        '2. "caller_reply": A natural, polite, guardrail-safe spoken response in the caller\'s language '
+        "(never reveal OTPs, exact GPS coordinates, or make payment promises).\n"
+        '3. "summary_bullets": An array of exactly 2 concise, action-oriented summary bullets for the owner.'
+    )
+
+    user_prompt = json.dumps({
+        "raw_transcript": raw_transcript,
+        "detected_tag": detected_tag,
+        "owner_context": owner_context or "Busy right now",
+        "language": language or "English",
+    })
+
+    # 1. Primary: Groq llama-3.3-70b-versatile
+    if groq_key:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": "llama-3.3-70b-versatile",
+                        "temperature": 0.3,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    },
+                )
+                if resp.status_code == 200:
+                    content = resp.json()["choices"][0]["message"]["content"]
+                    parsed = _parse_llm_json(content)
+                    if parsed and parsed.get("caller_reply"):
+                        bullets = parsed.get("summary_bullets")
+                        if not isinstance(bullets, list) or len(bullets) == 0:
+                            bullets = [f"[{detected_tag}] {parsed.get('cleaned_transcript', raw_transcript)}", f"Replied in {language or 'English'}."]
+                        return {
+                            "cleaned_transcript": str(parsed.get("cleaned_transcript") or raw_transcript),
+                            "caller_reply": str(parsed["caller_reply"]),
+                            "summary_bullets": [str(b) for b in bullets[:2]],
+                            "llm_provider": "groq",
+                        }
+        except Exception as e:
+            print(f"Groq LLM error: {e}")
+
+    # 2. Secondary: Hugging Face Router (Qwen/Qwen2.5-7B-Instruct)
+    if hf_token:
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(
+                    "https://router.huggingface.co/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {hf_token}", "Content-Type": "application/json"},
+                    json={
+                        "model": "Qwen/Qwen2.5-7B-Instruct",
+                        "temperature": 0.3,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    },
+                )
+                if resp.status_code == 200:
+                    content = resp.json()["choices"][0]["message"]["content"]
+                    parsed = _parse_llm_json(content)
+                    if parsed and parsed.get("caller_reply"):
+                        bullets = parsed.get("summary_bullets")
+                        if not isinstance(bullets, list) or len(bullets) == 0:
+                            bullets = [f"[{detected_tag}] {parsed.get('cleaned_transcript', raw_transcript)}", f"Replied in {language or 'English'}."]
+                        return {
+                            "cleaned_transcript": str(parsed.get("cleaned_transcript") or raw_transcript),
+                            "caller_reply": str(parsed["caller_reply"]),
+                            "summary_bullets": [str(b) for b in bullets[:2]],
+                            "llm_provider": "huggingface",
+                        }
+        except Exception as e:
+            print(f"HF LLM error: {e}")
+
+    # 3. Deterministic Local Fallback
+    cleaned_local = _clean_filler_fallback(raw_transcript)
+    return {
+        "cleaned_transcript": cleaned_local,
+        "caller_reply": fallback_reply,
+        "summary_bullets": [
+            f"[{detected_tag}] Caller said: {cleaned_local}",
+            "Assistant acknowledged and logged for post-class summary.",
+        ],
+        "llm_provider": "local-fallback",
+    }
+
+
 @app.post("/api/nlp/process")
 async def nlp_process_endpoint(req: NLPProcessRequest):
+    # Resolve owner context if not provided
+    owner_context = (req.owner_context or "").strip()
+    if not owner_context:
+        try:
+            sess = store.get_session(req.session_id or "") if req.session_id else None
+            handle = sess.get("owner_handle", "ganesh") if sess else "ganesh"
+            prof = store.get_owner_profile(handle)
+            owner_context = prof.get("context", "Busy right now")
+        except Exception:
+            owner_context = "Busy right now"
+
     try:
         from engine_pkg.nlp.engine import process_with_nlp_structured
         res = process_with_nlp_structured(req.text, req.session_id or "")
-        return {
-            "text": req.text,
-            "response": res.get("response", ""),
-            "intent": res.get("intent", "general_query"),
-            "tag": res.get("tag", "General"),
-            "language": res.get("language", "en"),
-            "slots": res.get("slots", {}),
-            "model": res.get("model", "IndicBERTv2-ONNX"),
-            "session_id": req.session_id,
-        }
+        intent = res.get("intent", "general_query")
+        tag = res.get("tag", "General")
+        detected_lang = req.language or res.get("language", "en")
+        slots = res.get("slots", {})
+        model_used = res.get("model", "IndicBERTv2-ONNX")
+        fallback_reply = res.get("response", "")
     except Exception:
-        reply = await process_text(req.text, req.session_id or "")
-        return {
-            "text": req.text,
-            "response": reply,
-            "intent": "general_query",
-            "tag": "General",
-            "language": "en",
-            "slots": {},
-            "model": "Rule-Fallback",
-            "session_id": req.session_id,
-        }
+        intent = "general_query"
+        tag = "General"
+        detected_lang = req.language or "en"
+        slots = {}
+        model_used = "Rule-Fallback"
+        fallback_reply = await process_text(req.text, req.session_id or "")
+
+    llm_out = await generate_wispr_llm_response(
+        raw_transcript=req.text,
+        detected_tag=tag,
+        owner_context=owner_context,
+        language=detected_lang,
+        fallback_reply=fallback_reply,
+    )
+
+    return {
+        "text": req.text,
+        "raw_transcript": req.text,
+        "cleaned_transcript": llm_out["cleaned_transcript"],
+        "response": llm_out["caller_reply"],
+        "caller_reply": llm_out["caller_reply"],
+        "summary_bullets": llm_out["summary_bullets"],
+        "intent": intent,
+        "tag": tag,
+        "language": detected_lang,
+        "slots": slots,
+        "model": model_used,
+        "llm_provider": llm_out["llm_provider"],
+        "session_id": req.session_id,
+    }
 
 @app.post("/api/owner/profile")
 async def save_owner_profile(req: OwnerProfileRequest):

@@ -10,6 +10,8 @@ import { getApiBase } from "@/lib/api";
 interface Turn {
   sender: "Caller" | "Assistant";
   text: string;
+  rawText?: string;
+  sttProvider?: string;
 }
 
 const LANG_CODES: Record<string, string> = {
@@ -18,11 +20,22 @@ const LANG_CODES: Record<string, string> = {
   "Hindi": "hi-IN",
   "Tamil": "ta-IN",
   "Telugu": "te-IN",
+  "Marathi": "mr-IN",
+};
+
+const SHORT_LANG: Record<string, string> = {
+  "English": "en",
+  "Kannada": "kn",
+  "Hindi": "hi",
+  "Tamil": "ta",
+  "Telugu": "te",
+  "Marathi": "mr",
 };
 
 function CallRoomInner({ sessionId }: { sessionId: string }) {
   const searchParams = useSearchParams();
   const [ownerName, setOwnerName] = useState(searchParams.get("owner") || "Ganesh");
+  const [ownerContext, setOwnerContext] = useState("Busy right now");
   const callType = searchParams.get("type") === "outbound" || sessionId.startsWith("out-") ? "outbound" : "inbound";
 
   const [seconds, setSeconds] = useState(0);
@@ -44,10 +57,16 @@ function CallRoomInner({ sessionId }: { sessionId: string }) {
     },
   ]);
   const [detectedTag, setDetectedTag] = useState("General");
+  const [summaryBullets, setSummaryBullets] = useState<string[]>([]);
+  const [showRawMap, setShowRawMap] = useState<Record<number, boolean>>({});
   const [inputText, setInputText] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
 
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
 
@@ -73,6 +92,7 @@ function CallRoomInner({ sessionId }: { sessionId: string }) {
             if (profRes.ok && active) {
               const prof = await profRes.json();
               if (prof.name) setOwnerName(prof.name);
+              if (prof.context) setOwnerContext(prof.context);
             }
           }
           if (data.call_data) {
@@ -177,34 +197,44 @@ function CallRoomInner({ sessionId }: { sessionId: string }) {
     }
   };
 
-  const toggleMicListen = () => {
-    if (isMuted || callEnded) return;
-    if (isListening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
-      return;
+  const stopRecordingResources = () => {
+    if (silenceTimerRef.current) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
     }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        audioCtxRef.current.close();
+      } catch {}
+      audioCtxRef.current = null;
+    }
+    setIsListening(false);
+  };
 
+  const startBrowserWebSpeech = () => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
-      alert("Speech Recognition is not available in this browser. Please type your message below.");
+      alert("Voice capture is unavailable in this browser. Please type your message below.");
       return;
     }
-
-    if ("speechSynthesis" in window) {
-      stopAllAudio();
-    }
-
     const rec = new SpeechRec();
     rec.lang = LANG_CODES[callerLang] || "en-IN";
     rec.interimResults = false;
     recognitionRef.current = rec;
-
     setIsListening(true);
     rec.onresult = (event: any) => {
       const spoken = event.results[0][0].transcript;
       if (spoken) {
-        handleSendUtterance(spoken);
+        handleSendUtterance(spoken, "browser");
       }
     };
     rec.onerror = () => setIsListening(false);
@@ -212,12 +242,129 @@ function CallRoomInner({ sessionId }: { sessionId: string }) {
     rec.start();
   };
 
-  const handleSendUtterance = async (customText?: string) => {
+  const toggleMicListen = async () => {
+    if (isMuted || callEnded) return;
+
+    // If already listening, stop recording / recognition cleanly
+    if (isListening) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+        stopRecordingResources();
+      } else if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+        setIsListening(false);
+      }
+      return;
+    }
+
+    stopAllAudio();
+
+    if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      startBrowserWebSpeech();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : MediaRecorder.isTypeSupported("audio/ogg")
+        ? "audio/ogg"
+        : "";
+
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      const chunks: Blob[] = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
+        if (blob.size < 400) return;
+
+        setIsProcessing(true);
+        try {
+          const formData = new FormData();
+          formData.append("audio", blob, mimeType.includes("ogg") ? "speech.ogg" : "speech.webm");
+          formData.append("language", SHORT_LANG[callerLang] || "auto");
+
+          const sttRes = await fetch(`${getApiBase()}/api/stt/transcribe`, {
+            method: "POST",
+            body: formData,
+          });
+
+          if (sttRes.ok) {
+            const sttData = await sttRes.json();
+            if (sttData.text) {
+              setIsProcessing(false);
+              await handleSendUtterance(sttData.text, sttData.provider || "groq");
+              return;
+            }
+          }
+          // 503 or empty -> graceful fallback to Browser Web Speech API
+          setIsProcessing(false);
+          startBrowserWebSpeech();
+        } catch {
+          setIsProcessing(false);
+          startBrowserWebSpeech();
+        }
+      };
+
+      // Silence detection via Web Audio AnalyserNode
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        const audioCtx = new AudioCtx();
+        audioCtxRef.current = audioCtx;
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const dataArr = new Uint8Array(analyser.frequencyBinCount);
+        let heardSpeech = false;
+        let lastSoundTime = Date.now();
+
+        const checkSilence = () => {
+          if (!mediaRecorderRef.current || mediaRecorderRef.current.state !== "recording") return;
+          analyser.getByteFrequencyData(dataArr);
+          let sum = 0;
+          for (let i = 0; i < dataArr.length; i++) sum += dataArr[i];
+          const avg = sum / dataArr.length;
+          if (avg > 12) {
+            heardSpeech = true;
+            lastSoundTime = Date.now();
+          } else if (heardSpeech && Date.now() - lastSoundTime > 1700) {
+            stopRecordingResources();
+            return;
+          }
+          silenceTimerRef.current = window.setTimeout(checkSilence, 150);
+        };
+        silenceTimerRef.current = window.setTimeout(checkSilence, 250);
+      } catch {
+        // Auto-stop safety cap at 12s if AnalyserNode is unavailable
+        silenceTimerRef.current = window.setTimeout(() => stopRecordingResources(), 12000);
+      }
+
+      recorder.start();
+      setIsListening(true);
+    } catch {
+      startBrowserWebSpeech();
+    }
+  };
+
+  const handleSendUtterance = async (customText?: string, sttProvider?: string) => {
     const textToSend = (customText ?? inputText).trim();
     if (!textToSend || isProcessing || callEnded) return;
 
     setInputText("");
-    setTurns((prev) => [...prev, { sender: "Caller", text: textToSend }]);
+    const turnIdx = turns.length;
+    setTurns((prev) => [...prev, { sender: "Caller", text: textToSend, rawText: textToSend, sttProvider }]);
     setIsProcessing(true);
 
     try {
@@ -227,13 +374,24 @@ function CallRoomInner({ sessionId }: { sessionId: string }) {
         body: JSON.stringify({
           text: textToSend,
           session_id: sessionId,
+          owner_context: ownerContext,
+          language: callerLang,
         }),
       });
       if (res.ok) {
         const data = await res.json();
-        const reply = data.response || `Got it. I have notified ${ownerName}.`;
+        const reply = data.caller_reply || data.response || `Got it. I have notified ${ownerName}.`;
+        const cleaned = data.cleaned_transcript || textToSend;
         if (data.tag) setDetectedTag(data.tag);
-        setTurns((prev) => [...prev, { sender: "Assistant", text: reply }]);
+        if (Array.isArray(data.summary_bullets) && data.summary_bullets.length > 0) {
+          setSummaryBullets(data.summary_bullets);
+        }
+        setTurns((prev) => {
+          const updated = prev.map((item, idx) =>
+            idx === turnIdx ? { ...item, text: cleaned, rawText: textToSend } : item
+          );
+          return [...updated, { sender: "Assistant", text: reply }];
+        });
         speakText(reply, callerLang);
       } else {
         const fallback = `Got it. I will notify ${ownerName} right away.`;
@@ -251,18 +409,14 @@ function CallRoomInner({ sessionId }: { sessionId: string }) {
 
   const handleEndCall = async () => {
     setCallEnded(true);
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {}
-    }
+    stopRecordingResources();
+    stopAllAudio();
 
     const callerMessages = turns.filter((t) => t.sender === "Caller").map((t) => t.text);
     const summaryText =
-      callerMessages.length > 0
+      summaryBullets.length > 0
+        ? `${summaryBullets.join(" • ")}${noteText ? ` (Note: ${noteText})` : ""}`
+        : callerMessages.length > 0
         ? `${callerMessages.join(" ")} ${noteText ? `(Note: ${noteText})` : ""}`.trim()
         : "Caller connected and listened to status update.";
 
@@ -413,25 +567,53 @@ function CallRoomInner({ sessionId }: { sessionId: string }) {
               </div>
             )}
 
-            {/* Live Transcript Window */}
-            <div className="w-full bg-surface-container-low rounded-2xl p-3.5 mt-3 space-y-2 text-left border border-[#E6E6E2] max-h-[170px] overflow-y-auto">
-              {turns.map((t, i) => (
-                <div
-                  key={i}
-                  className={`flex items-start gap-2 rounded-xl p-2 ${
-                    t.sender === "Assistant" ? "bg-white border border-[#F0EDEC]" : ""
-                  }`}
-                >
-                  <span
-                    className={`font-label-sm font-bold shrink-0 text-xs mt-0.5 ${
-                      t.sender === "Assistant" ? "text-primary" : "text-secondary"
+            {/* Live Transcript Window with Flow-Cleaned Badge */}
+            <div className="w-full bg-surface-container-low rounded-2xl p-3.5 mt-3 space-y-2 text-left border border-[#E6E6E2] max-h-[190px] overflow-y-auto">
+              {turns.map((t, i) => {
+                const showRaw = !!showRawMap[i];
+                const hasRawDiff = t.sender === "Caller" && t.rawText && t.rawText.trim() !== t.text.trim();
+                return (
+                  <div
+                    key={i}
+                    className={`flex flex-col gap-1 rounded-xl p-2.5 ${
+                      t.sender === "Assistant" ? "bg-white border border-[#F0EDEC]" : "bg-white/60 border border-[#E6E6E2]"
                     }`}
                   >
-                    {t.sender}:
-                  </span>
-                  <p className="font-body-sm text-on-surface leading-snug">{t.text}</p>
-                </div>
-              ))}
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`font-label-sm font-bold text-xs ${
+                          t.sender === "Assistant" ? "text-primary" : "text-secondary"
+                        }`}
+                      >
+                        {t.sender}
+                      </span>
+                      {t.sender === "Caller" && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFF2EC] text-primary text-[10px] font-bold">
+                            <span className="w-1.5 h-1.5 rounded-full bg-primary-container"></span>
+                            Flow-Cleaned{t.sttProvider ? ` • ${t.sttProvider}` : ""}
+                          </span>
+                          {hasRawDiff && (
+                            <button
+                              type="button"
+                              onClick={() => setShowRawMap((prev) => ({ ...prev, [i]: !prev[i] }))}
+                              className="text-[10px] text-secondary underline cursor-pointer"
+                            >
+                              {showRaw ? "Hide raw" : "View raw speech"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <p className="font-body-sm text-on-surface leading-snug">{t.text}</p>
+                    {showRaw && t.rawText && (
+                      <p className="font-body-sm text-[11px] text-secondary italic border-t border-[#E6E6E2] pt-1">
+                        Raw speech: “{t.rawText}”
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
               <div ref={transcriptEndRef} />
             </div>
 

@@ -58,6 +58,8 @@ export default function SetupPage() {
 
   const [liveOrigin, setLiveOrigin] = useState("");
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -101,18 +103,12 @@ export default function SetupPage() {
     };
   }, [step, inputMode]);
 
-  const startListening = () => {
-    if (typeof window === "undefined") return;
+  const startBrowserFallback = () => {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
       setVoiceStatus("Voice recognition is not supported in this browser. Switched to Manual Entry.");
       setInputMode("manual");
       return;
-    }
-
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
     }
 
     const rec = new SpeechRec();
@@ -122,7 +118,7 @@ export default function SetupPage() {
     recognitionRef.current = rec;
 
     setIsListening(true);
-    setVoiceStatus("Listening... Speak clearly now");
+    setVoiceStatus("Listening via Browser Speech... Speak clearly now");
     setVoiceTranscript("");
 
     rec.onresult = (event: any) => {
@@ -139,7 +135,7 @@ export default function SetupPage() {
 
     rec.onerror = (e: any) => {
       setIsListening(false);
-      setVoiceStatus(`Mic note: ${e.error}. You can try again or continue manually.`);
+      setVoiceStatus(`Mic note: ${e.error}. You can try again or use Wispr Flow (Alt+Space / Fn).`);
     };
 
     rec.onend = () => {
@@ -150,6 +146,99 @@ export default function SetupPage() {
       rec.start();
     } catch {
       setIsListening(false);
+    }
+  };
+
+  const stopMediaRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    setIsListening(false);
+  };
+
+  const startListening = async () => {
+    if (typeof window === "undefined") return;
+
+    if (isListening) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+        stopMediaRecording();
+      } else if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+        setIsListening(false);
+      }
+      return;
+    }
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      startBrowserFallback();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : MediaRecorder.isTypeSupported("audio/ogg")
+        ? "audio/ogg"
+        : "";
+
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      const chunks: Blob[] = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
+        if (blob.size < 400) return;
+        setVoiceStatus("Transcribing with Cloud Whisper...");
+        try {
+          const fd = new FormData();
+          fd.append("audio", blob, mimeType.includes("ogg") ? "setup.ogg" : "setup.webm");
+          fd.append("language", "auto");
+          const res = await fetch(`${getApiBase()}/api/stt/transcribe`, {
+            method: "POST",
+            body: fd,
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.text) {
+              setVoiceTranscript(data.text);
+              applySpokenValue(step, data.text.trim());
+              return;
+            }
+          }
+          startBrowserFallback();
+        } catch {
+          startBrowserFallback();
+        }
+      };
+
+      recorder.start();
+      setIsListening(true);
+      setVoiceStatus("Recording... Tap mic again when done speaking");
+      setVoiceTranscript("");
+    } catch {
+      startBrowserFallback();
     }
   };
 
@@ -354,12 +443,19 @@ export default function SetupPage() {
             {/* Step 1: Name */}
             {step === 1 && (
               <div className="space-y-3">
-                <label className="block font-label-md text-on-surface" htmlFor="step-name">
-                  Your Name (Confirm or edit)
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block font-label-md text-on-surface" htmlFor="step-name">
+                    Your Name (Confirm or edit)
+                  </label>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FFF2EC] text-primary text-[11px] font-bold border border-primary-container/30">
+                    <span className="w-1.5 h-1.5 rounded-full bg-primary-container"></span>
+                    Wispr Flow Ready (Alt+Space / Fn)
+                  </span>
+                </div>
                 <input
                   id="step-name"
                   type="text"
+                  autoFocus
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Ganesh"
@@ -371,17 +467,38 @@ export default function SetupPage() {
             {/* Step 2: Context / Status */}
             {step === 2 && (
               <div className="space-y-4">
-                <label className="block font-label-md text-on-surface" htmlFor="step-context">
-                  Current Status / Busy Context
-                </label>
-                <input
-                  id="step-context"
-                  type="text"
-                  value={context}
-                  onChange={(e) => setContext(e.target.value)}
-                  placeholder="e.g. In college lab till 5:00 PM"
-                  className="w-full min-h-[48px] bg-surface text-on-surface rounded-DEFAULT px-4 py-3 font-body-md border-2 border-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container"
-                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block font-label-md text-on-surface" htmlFor="step-context">
+                    Current Status / Busy Context &amp; Rules
+                  </label>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FFF2EC] text-primary text-[11px] font-bold border border-primary-container/30">
+                    <span className="material-symbols-outlined text-[13px]">keyboard_voice</span>
+                    Dictate with Wispr Flow (Alt+Space / Fn)
+                  </span>
+                </div>
+                <div className="relative">
+                  <textarea
+                    id="step-context"
+                    rows={3}
+                    autoFocus
+                    value={context}
+                    onChange={(e) => setContext(e.target.value)}
+                    placeholder="e.g. In college lab till 5:00 PM — alert me for family or urgent deliveries"
+                    className="w-full bg-surface text-on-surface rounded-DEFAULT px-4 py-3 pr-14 font-body-md border-2 border-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container resize-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={startListening}
+                    title="Quick Dictate"
+                    className={`absolute right-3 top-3 w-10 h-10 rounded-full flex items-center justify-center border border-on-surface cursor-pointer transition-all ${
+                      isListening ? "bg-primary-container text-white animate-pulse" : "bg-surface-container-lowest text-on-surface hover:bg-surface-container-low"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[20px]">
+                      {isListening ? "stop" : "mic"}
+                    </span>
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {[
                     "In college lab till 5:00 PM",
