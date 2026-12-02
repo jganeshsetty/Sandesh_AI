@@ -52,7 +52,10 @@ export default function SetupPage() {
   const [name, setName] = useState("Ganesh");
   const [context, setContext] = useState("In college lab till 5:00 PM");
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(["English", "Kannada", "Hindi"]);
+  const [voiceGender, setVoiceGender] = useState<"female" | "male">("female");
+  const [previewingVoice, setPreviewingVoice] = useState(false);
   const [handle, setHandle] = useState("ganesh");
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Save state
   const [saving, setSaving] = useState(false);
@@ -89,6 +92,9 @@ export default function SetupPage() {
         if (data.busy_status) setContext(data.busy_status);
         if (Array.isArray(data.languages) && data.languages.length > 0) {
           setSelectedLanguages(data.languages);
+        }
+        if (data.voice_gender === "male" || data.voice_gender === "female") {
+          setVoiceGender(data.voice_gender);
         }
       })
       .catch(() => {});
@@ -318,6 +324,46 @@ export default function SetupPage() {
     }
   };
 
+  const handleVoicePreview = async () => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current = null;
+    }
+    setPreviewingVoice(true);
+    try {
+      const sampleLang = selectedLanguages[0] || "English";
+      const sampleText = "Namaste! Sandesh AI voice preview.";
+      const res = await fetch(`${getApiBase()}/api/tts/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: sampleText,
+          language: sampleLang,
+          gender: voiceGender,
+        }),
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        previewAudioRef.current = audio;
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          setPreviewingVoice(false);
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          setPreviewingVoice(false);
+        };
+        await audio.play();
+        return;
+      }
+    } catch {
+      // Ignore preview failure
+    }
+    setPreviewingVoice(false);
+  };
+
   const handleNext = async () => {
     if (step < 4) {
       setVoiceTranscript("");
@@ -341,6 +387,7 @@ export default function SetupPage() {
             body: JSON.stringify({
               busy_status: context.trim() || "Busy right now",
               languages: selectedLanguages,
+              voice_gender: voiceGender,
             }),
           }),
         ]);
@@ -584,6 +631,46 @@ export default function SetupPage() {
                       </button>
                     );
                   })}
+                </div>
+
+                <div className="pt-4 mt-4 border-t border-[#E6E6E2] space-y-3">
+                  <label className="block font-label-md text-on-surface">
+                    Assistant Voice Persona
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="inline-flex rounded-full bg-surface-container-low border-2 border-on-surface p-1">
+                      <button
+                        type="button"
+                        onClick={() => setVoiceGender("female")}
+                        className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                          voiceGender === "female" ? "bg-primary-container text-white" : "text-secondary"
+                        }`}
+                      >
+                        Female (Ishita / Neerja)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVoiceGender("male")}
+                        className={`min-h-[40px] px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                          voiceGender === "male" ? "bg-inverse-surface text-white" : "text-secondary"
+                        }`}
+                      >
+                        Male (Shubh / Prabhat)
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleVoicePreview}
+                      disabled={previewingVoice}
+                      className="min-h-[44px] px-4 py-2 rounded-full bg-[#FFF2EC] text-primary border-2 border-on-surface shadow-[2px_2px_0px_#141414] font-label-sm font-bold flex items-center gap-1.5 hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">
+                        {previewingVoice ? "graphic_eq" : "volume_up"}
+                      </span>
+                      <span>{previewingVoice ? "Playing..." : "Voice Preview"}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

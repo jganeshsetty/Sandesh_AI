@@ -41,7 +41,7 @@ export default function LandingPage() {
               </h1>
 
               <p className="font-body-md sm:font-body-lg text-secondary max-w-2xl mx-auto mb-10 text-balance leading-relaxed">
-                Sandesh AI is a multilingual, voice-first call assistant powered by IndicBERTv2 ONNX. It handles missed calls and scheduled voice conversations in English, Kannada, Hindi, Tamil, Telugu, and Marathi — without requiring any phone number or app download for your callers.
+                Sandesh AI is a multilingual, voice-first call assistant powered by IndicBERTv2 ONNX and Sarvam AI. It handles missed calls and scheduled voice conversations in English, Kannada, Hindi, Tamil, Telugu, and Marathi — without requiring any phone number or app download for your callers.
               </p>
 
               {/* TWO ENTRY OPTIONS TO ENTER THE WEBSITE */}

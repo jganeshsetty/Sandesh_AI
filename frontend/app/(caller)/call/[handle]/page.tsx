@@ -82,6 +82,9 @@ export default function StandaloneCallerPage({
   const analyserAudioCtxRef = useRef<AudioContext | null>(null);
   const unlockedAudioCtxRef = useRef<AudioContext | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsPlaybackIdRef = useRef(0);
+  const activeObjectUrlsRef = useRef<Set<string>>(new Set());
   const transcriptEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -146,13 +149,18 @@ export default function StandaloneCallerPage({
   };
 
   const stopAllAudio = () => {
+    ttsPlaybackIdRef.current += 1;
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
     if (audioRef.current) {
       audioRef.current.pause();
+      audioRef.current.src = "";
       audioRef.current = null;
     }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    activeObjectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    activeObjectUrlsRef.current.clear();
     setIsSpeaking(false);
   };
 
@@ -184,6 +192,63 @@ export default function StandaloneCallerPage({
     setIsListening(false);
   };
 
+  const splitIntoSentences = (text: string): string[] => {
+    const parts = text
+      .split(/(?<=[.!?।])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return parts.length > 0 ? parts : [text];
+  };
+
+  const fetchSentenceAudioUrl = async (
+    sentence: string,
+    langCode: string,
+    gender: "female" | "male",
+    signal: AbortSignal
+  ): Promise<string | null> => {
+    try {
+      const res = await fetch(`${getApiBase()}/api/tts/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal,
+        body: JSON.stringify({
+          text: sentence,
+          language: langCode,
+          gender,
+        }),
+      });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (signal.aborted || blob.size === 0) return null;
+      const url = URL.createObjectURL(blob);
+      activeObjectUrlsRef.current.add(url);
+      return url;
+    } catch {
+      return null;
+    }
+  };
+
+  const playAudioUrl = (url: string, playbackId: number): Promise<void> =>
+    new Promise((resolve) => {
+      if (ttsPlaybackIdRef.current !== playbackId) {
+        URL.revokeObjectURL(url);
+        activeObjectUrlsRef.current.delete(url);
+        resolve();
+        return;
+      }
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      const cleanup = () => {
+        URL.revokeObjectURL(url);
+        activeObjectUrlsRef.current.delete(url);
+        if (audioRef.current === audio) audioRef.current = null;
+        resolve();
+      };
+      audio.onended = cleanup;
+      audio.onerror = cleanup;
+      audio.play().catch(cleanup);
+    });
+
   const speakText = async (
     text: string,
     langLabel: string,
@@ -194,48 +259,44 @@ export default function StandaloneCallerPage({
     stopAllAudio();
     const clean = text.replace(/^\[[A-Z]+\]\s*/, "").trim();
     if (!clean) return;
+
     const chosenGender = genderOverride || voiceGender;
+    const langCode = LANG_CODES[langLabel] || "en-IN";
+    const sentences = splitIntoSentences(clean);
+    const playbackId = ttsPlaybackIdRef.current;
+    const controller = new AbortController();
+    ttsAbortRef.current = controller;
 
+    setIsSpeaking(true);
     try {
-      setIsSpeaking(true);
-      const res = await fetch(`${getApiBase()}/api/tts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: clean,
-          language: langLabel,
-          gender: chosenGender,
-        }),
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        audioRef.current = audio;
-        audio.onended = () => {
-          setIsSpeaking(false);
-          URL.revokeObjectURL(url);
-        };
-        audio.onerror = () => {
-          setIsSpeaking(false);
-        };
-        await audio.play();
-        return;
-      }
-    } catch {
-      // Fallback to browser SpeechSynthesis
-    }
+      let nextPromise: Promise<string | null> | null = fetchSentenceAudioUrl(
+        sentences[0],
+        langCode,
+        chosenGender,
+        controller.signal
+      );
 
-    if ("speechSynthesis" in window) {
-      const utter = new SpeechSynthesisUtterance(clean);
-      utter.lang = LANG_CODES[langLabel] || "en-IN";
-      utter.rate = 1.04;
-      utter.onstart = () => setIsSpeaking(true);
-      utter.onend = () => setIsSpeaking(false);
-      utter.onerror = () => setIsSpeaking(false);
-      window.speechSynthesis.speak(utter);
-    } else {
-      setIsSpeaking(false);
+      for (let i = 0; i < sentences.length; i++) {
+        if (ttsPlaybackIdRef.current !== playbackId || controller.signal.aborted) break;
+        const currentUrl = await nextPromise;
+        if (i + 1 < sentences.length && !controller.signal.aborted) {
+          nextPromise = fetchSentenceAudioUrl(
+            sentences[i + 1],
+            langCode,
+            chosenGender,
+            controller.signal
+          );
+        } else {
+          nextPromise = null;
+        }
+        if (currentUrl && ttsPlaybackIdRef.current === playbackId && !controller.signal.aborted) {
+          await playAudioUrl(currentUrl, playbackId);
+        }
+      }
+    } finally {
+      if (ttsPlaybackIdRef.current === playbackId) {
+        setIsSpeaking(false);
+      }
     }
   };
 
@@ -342,7 +403,7 @@ export default function StandaloneCallerPage({
 
       recorder.onstop = async () => {
         const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
-        if (blob.size < 400) return;
+        if (blob.size < 1500) return;
 
         setIsProcessing(true);
         try {

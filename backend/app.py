@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 import uuid
@@ -21,6 +21,7 @@ except ImportError:
 from db_store import store
 from core.security import get_current_user
 from routers.auth import router as auth_router
+from services.tts_service import get_tts_stream
 
 
 @asynccontextmanager
@@ -43,6 +44,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-TTS-Provider"],
 )
 
 app.include_router(auth_router)
@@ -387,8 +389,8 @@ async def transcribe_audio(
     Returns 503 if both keys are missing or fail so frontend falls back to Browser Web Speech API.
     """
     audio_bytes = await audio.read()
-    if not audio_bytes:
-        raise HTTPException(status_code=400, detail="Empty audio upload")
+    if not audio_bytes or len(audio_bytes) < 1200:
+        raise HTTPException(status_code=400, detail="Audio too short or silent")
 
     lang_code = (language or "auto").strip().lower()
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -494,8 +496,9 @@ async def generate_wispr_llm_response(
         '1. "cleaned_transcript": Wispr-Flow-style post-processed speech — remove filler words ("um", "uh", "like", "matlab", "andre"), '
         "resolve mid-sentence self-corrections (e.g. 'reach by 5... actually no, 6 PM' -> 'I will reach by 6 PM.'), "
         "fix punctuation, and preserve natural Indian English / Hinglish / regional phrasing.\n"
-        '2. "caller_reply": A natural, polite, guardrail-safe spoken response in the caller\'s language '
-        "(never reveal OTPs, exact GPS coordinates, or make payment promises).\n"
+        '2. "caller_reply": A direct, polite, guardrail-safe spoken response in the caller\'s language '
+        "(1 short sentence, <= 120 characters, no filler pleasantries like 'Thank you for calling' or 'I understand', "
+        "and never reveal OTPs, exact GPS coordinates, or make payment promises).\n"
         '3. "summary_bullets": An array of exactly 2 concise, action-oriented summary bullets for the owner.'
     )
 
@@ -514,7 +517,8 @@ async def generate_wispr_llm_response(
                     headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                     json={
                         "model": "llama-3.3-70b-versatile",
-                        "temperature": 0.3,
+                        "temperature": 0.25,
+                        "max_tokens": 220,
                         "response_format": {"type": "json_object"},
                         "messages": [
                             {"role": "system", "content": system_prompt},
@@ -749,25 +753,49 @@ async def google_calendar_link(session_id: str):
     return {"google_calendar_url": f"{base_url}?{urllib.parse.urlencode(params)}"}
 
 
+@app.post("/api/tts/stream")
+async def stream_tts(req: TTSRequest):
+    """Low-latency MP3 streaming TTS: Sarvam bulbul:v4-flash primary, edge-tts fallback."""
+    try:
+        stream_iter, provider = await get_tts_stream(
+            text=req.text,
+            language=req.language,
+            gender=req.gender,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"TTS stream error: {e}")
+
+    return StreamingResponse(
+        stream_iter,
+        media_type="audio/mpeg",
+        headers={
+            "X-TTS-Provider": provider,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.post("/api/tts")
 async def synthesize_tts(req: TTSRequest):
-    """Free Microsoft Edge Neural TTS with Male & Female Indian voice selection"""
-    import edge_tts
-
-    clean_text = re.sub(r"^\[[A-Z]+\]\s*", "", req.text).strip()
-    if not clean_text:
-        raise HTTPException(status_code=400, detail="Empty text")
-
-    lang_voices = VOICE_MAP.get(req.language, VOICE_MAP["English"])
-    voice_name = lang_voices.get(req.gender.lower(), lang_voices["female"])
-
+    """Buffered MP3 TTS using Sarvam bulbul:v4-flash primary with edge-tts fallback."""
     try:
-        communicate = edge_tts.Communicate(clean_text, voice_name)
+        stream_iter, provider = await get_tts_stream(
+            text=req.text,
+            language=req.language,
+            gender=req.gender,
+        )
         audio_bytes = bytearray()
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_bytes.extend(chunk["data"])
-        return Response(content=bytes(audio_bytes), media_type="audio/mpeg")
+        async for chunk in stream_iter:
+            audio_bytes.extend(chunk)
+        return Response(
+            content=bytes(audio_bytes),
+            media_type="audio/mpeg",
+            headers={"X-TTS-Provider": provider},
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"TTS error: {e}")
 
