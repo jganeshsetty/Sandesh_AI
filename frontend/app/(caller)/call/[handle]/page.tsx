@@ -514,8 +514,8 @@ export default function StandaloneCallerPage({
 
   if (loadingConfig) {
     return (
-      <main className="h-[100dvh] w-full overflow-hidden bg-surface flex items-center justify-center p-0 sm:p-5">
-        <div className="w-full h-full sm:h-auto sm:max-w-[430px] bg-surface-container-lowest rounded-none sm:rounded-[34px] shadow-none sm:shadow-[6px_6px_0px_#141414] p-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] border-0 sm:border-2 sm:border-[#141414] flex flex-col items-center justify-center text-center">
+      <main className="h-[100dvh] w-full overflow-hidden bg-surface flex items-center justify-center p-3 sm:p-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="w-full max-w-[400px] sm:max-w-[430px] bg-surface-container-lowest rounded-[34px] shadow-[6px_6px_0px_#141414] p-6 border-2 border-[#141414] flex flex-col items-center justify-center text-center">
           <div className="w-16 h-1 bg-surface-container-highest rounded-full mx-auto mb-5 opacity-75" />
           <div className="w-16 h-16 rounded-full bg-[#FFF2EC] border-2 border-[#141414] flex items-center justify-center animate-pulse mb-4">
             <span className="material-symbols-outlined text-primary text-[28px]">call</span>
@@ -528,8 +528,8 @@ export default function StandaloneCallerPage({
 
   if (notFoundError || !config) {
     return (
-      <main className="h-[100dvh] w-full overflow-hidden bg-surface flex items-center justify-center p-0 sm:p-5">
-        <div className="w-full h-full sm:h-auto sm:max-w-[430px] bg-surface-container-lowest rounded-none sm:rounded-[34px] shadow-none sm:shadow-[6px_6px_0px_#141414] p-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] border-0 sm:border-2 sm:border-[#141414] flex flex-col items-center justify-center text-center">
+      <main className="h-[100dvh] w-full overflow-hidden bg-surface flex items-center justify-center p-3 sm:p-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="w-full max-w-[400px] sm:max-w-[430px] bg-surface-container-lowest rounded-[34px] shadow-[6px_6px_0px_#141414] p-6 border-2 border-[#141414] flex flex-col items-center justify-center text-center">
           <div className="w-16 h-1 bg-surface-container-highest rounded-full mx-auto mb-5 opacity-75" />
           <span className="material-symbols-outlined text-primary text-[36px] mb-2">call_end</span>
           <h1 className="font-serif text-2xl font-bold text-on-surface mb-2">Call Link Unavailable</h1>
@@ -540,8 +540,8 @@ export default function StandaloneCallerPage({
   }
 
   return (
-    <main className="h-[100dvh] w-full overflow-hidden bg-surface flex items-center justify-center p-0 sm:p-5">
-      <div className="w-full h-full sm:h-[min(780px,calc(100dvh-2.5rem))] sm:max-w-[430px] bg-surface-container-lowest rounded-none sm:rounded-[34px] shadow-none sm:shadow-[6px_6px_0px_#141414] px-4 sm:px-5 pt-[max(0.875rem,env(safe-area-inset-top))] pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-5 relative overflow-hidden flex flex-col justify-between border-0 sm:border-2 sm:border-[#141414]">
+    <main className="h-[100dvh] w-full overflow-hidden bg-surface flex items-center justify-center p-3 sm:p-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="w-full max-w-[400px] sm:max-w-[430px] h-full max-h-[760px] sm:h-auto sm:max-h-[min(780px,calc(100dvh-2.5rem))] bg-surface-container-lowest rounded-[34px] shadow-[6px_6px_0px_#141414] p-4 sm:p-6 relative overflow-hidden flex flex-col justify-between border-2 border-[#141414]">
         {/* Top Speaker Slit */}
         <div className="w-16 h-1 bg-surface-container-highest rounded-full mx-auto mb-2 opacity-75 shrink-0" />
 
@@ -718,12 +718,12 @@ export default function StandaloneCallerPage({
                 </div>
               </div>
 
-              {/* Language & Voice Gender Selector + Minimize Chat Toggle */}
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 shrink-0">
+              {/* Language & Voice Gender Selector */}
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2 shrink-0">
                 <select
                   value={callerLang}
                   onChange={(e) => setCallerLang(e.target.value)}
-                  className="bg-surface-container-low border border-[#E6E6E2] rounded-full px-2.5 py-1 text-xs font-semibold text-on-surface min-h-[32px]"
+                  className="bg-surface-container-low border border-[#E6E6E2] rounded-full px-3 py-1 text-xs font-semibold text-on-surface min-h-[34px]"
                   aria-label="Caller Language"
                 >
                   {Object.keys(LANG_CODES).map((l) => (
@@ -734,7 +734,7 @@ export default function StandaloneCallerPage({
                   <button
                     type="button"
                     onClick={() => setVoiceGender("female")}
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                    className={`px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
                       voiceGender === "female" ? "bg-primary-container text-white" : "text-secondary"
                     }`}
                   >
@@ -743,89 +743,64 @@ export default function StandaloneCallerPage({
                   <button
                     type="button"
                     onClick={() => setVoiceGender("male")}
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                    className={`px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
                       voiceGender === "male" ? "bg-inverse-surface text-white" : "text-secondary"
                     }`}
                   >
                     Male Voice
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setChatMinimized((m) => !m)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-container-low border border-[#E6E6E2] text-[11px] font-semibold text-secondary hover:text-on-surface min-h-[32px] cursor-pointer"
-                  title={chatMinimized ? "Expand chat" : "Minimize chat"}
-                >
-                  <span className="material-symbols-outlined text-[14px]">
-                    {chatMinimized ? "unfold_more" : "unfold_less"}
-                  </span>
-                  <span>{chatMinimized ? "Chat" : "Minimize"}</span>
-                </button>
               </div>
 
-              {/* Live Transcript Window (Minimizable & Bounded so whole phone fits 100dvh) */}
-              {!chatMinimized ? (
-                <div className="w-full bg-surface-container-low rounded-2xl p-2.5 sm:p-3 mt-2 space-y-1.5 text-left border border-[#E6E6E2] max-h-[125px] sm:max-h-[155px] overflow-y-auto">
-                  {turns.map((t, i) => {
-                    const showRaw = !!showRawMap[i];
-                    const hasRawDiff = t.sender === "Caller" && t.rawText && t.rawText.trim() !== t.text.trim();
-                    return (
-                      <div
-                        key={i}
-                        className={`flex flex-col gap-0.5 rounded-xl p-2 ${
-                          t.sender === "Assistant" ? "bg-white border border-[#F0EDEC]" : "bg-white/60 border border-[#E6E6E2]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`font-label-sm font-bold text-[11px] ${
-                              t.sender === "Assistant" ? "text-primary" : "text-secondary"
-                            }`}
-                          >
-                            {t.sender}
-                          </span>
-                          {t.sender === "Caller" && (
-                            <div className="flex items-center gap-1.5">
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FFF2EC] text-primary text-[10px] font-bold">
-                                <span className="w-1.5 h-1.5 rounded-full bg-primary-container" />
-                                Flow-Cleaned{t.sttProvider ? ` • ${t.sttProvider}` : ""}
-                              </span>
-                              {hasRawDiff && (
-                                <button
-                                  type="button"
-                                  onClick={() => setShowRawMap((prev) => ({ ...prev, [i]: !prev[i] }))}
-                                  className="text-[10px] text-secondary underline cursor-pointer"
-                                >
-                                  {showRaw ? "Hide raw" : "View raw"}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <p className="font-body-sm text-xs sm:text-sm text-on-surface leading-snug">{t.text}</p>
-                        {showRaw && t.rawText && (
-                          <p className="font-body-sm text-[11px] text-secondary italic border-t border-[#E6E6E2] pt-1">
-                            Raw speech: “{t.rawText}”
-                          </p>
+              {/* Live Transcript Window */}
+              <div className="w-full bg-surface-container-low rounded-2xl p-3 mt-2.5 space-y-2 text-left border border-[#E6E6E2] flex-1 min-h-[96px] max-h-[175px] overflow-y-auto">
+                {turns.map((t, i) => {
+                  const showRaw = !!showRawMap[i];
+                  const hasRawDiff = t.sender === "Caller" && t.rawText && t.rawText.trim() !== t.text.trim();
+                  return (
+                    <div
+                      key={i}
+                      className={`flex flex-col gap-0.5 rounded-xl p-2.5 ${
+                        t.sender === "Assistant" ? "bg-white border border-[#F0EDEC]" : "bg-white/60 border border-[#E6E6E2]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`font-label-sm font-bold text-xs ${
+                            t.sender === "Assistant" ? "text-primary" : "text-secondary"
+                          }`}
+                        >
+                          {t.sender}
+                        </span>
+                        {t.sender === "Caller" && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFF2EC] text-primary text-[10px] font-bold">
+                              <span className="w-1.5 h-1.5 rounded-full bg-primary-container" />
+                              Flow-Cleaned{t.sttProvider ? ` • ${t.sttProvider}` : ""}
+                            </span>
+                            {hasRawDiff && (
+                              <button
+                                type="button"
+                                onClick={() => setShowRawMap((prev) => ({ ...prev, [i]: !prev[i] }))}
+                                className="text-[10px] text-secondary underline cursor-pointer"
+                              >
+                                {showRaw ? "Hide raw" : "View raw"}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
-                    );
-                  })}
-                  <div ref={transcriptEndRef} />
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setChatMinimized(false)}
-                  className="w-full bg-surface-container-low rounded-xl px-3 py-2 mt-2 text-left border border-[#E6E6E2] flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span className="text-xs text-secondary truncate">
-                    <strong className="text-primary">{turns[turns.length - 1]?.sender}:</strong>{" "}
-                    {turns[turns.length - 1]?.text}
-                  </span>
-                  <span className="material-symbols-outlined text-[16px] text-secondary shrink-0">expand_more</span>
-                </button>
-              )}
+                      <p className="font-body-sm text-xs sm:text-sm text-on-surface leading-snug">{t.text}</p>
+                      {showRaw && t.rawText && (
+                        <p className="font-body-sm text-[11px] text-secondary italic border-t border-[#E6E6E2] pt-1">
+                          Raw speech: “{t.rawText}”
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+                <div ref={transcriptEndRef} />
+              </div>
 
               {/* Quick Voice/Text Input + Quick Action Pills */}
               <div className="w-full mt-2 space-y-1.5 shrink-0">
