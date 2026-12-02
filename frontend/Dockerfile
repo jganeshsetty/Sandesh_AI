@@ -2,30 +2,31 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Install dependencies
+# Install all dependencies (including autoprefixer & eslint for build)
 COPY package.json package-lock.json ./
-RUN npm install --production 2>/dev/null
+RUN npm ci
 
 # Copy source code
 COPY . .
 
 # Build Next.js app
-RUN npx next build
+RUN npm run build
 
 # Production stage
 FROM node:20-alpine AS runner
 
 WORKDIR /app
 
-# Set production environment
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
-# Copy built files from builder
+# Copy built app, dependencies, and config
 COPY --from=builder /app/.next ./.next
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/public ./public
-COPY --from=builder /app/next.config.js ./next.config.js (if exists)
+COPY --from=builder /app/next.config.js ./next.config.js
 
-# Start Next.js in production mode
+EXPOSE 3000
+
 CMD ["npx", "next", "start", "-p", "3000"]

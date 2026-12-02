@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
-import { getApiBase } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
 interface OutboundItem {
   id: number;
@@ -18,7 +19,9 @@ interface OutboundItem {
 }
 
 export default function DashboardPage() {
-  const [ownerHandle, setOwnerHandle] = useState("ganesh");
+  const router = useRouter();
+  const { user, loading: authLoading, authFetch } = useAuth();
+  const [ownerHandle, setOwnerHandle] = useState("demo");
   const [activeStatus, setActiveStatus] = useState("In Class / Meeting");
   const [activeDirective, setActiveDirective] = useState("“In lab until 5:00 PM — alert me for family or urgent deliveries.”");
 
@@ -38,13 +41,19 @@ export default function DashboardPage() {
   const [origin, setOrigin] = useState("");
 
   useEffect(() => {
+    if (!authLoading && !user) {
+      router.replace("/auth?redirect=/dashboard&mode=2");
+    }
+  }, [authLoading, user, router]);
+
+  useEffect(() => {
     if (typeof window !== "undefined") {
       setOrigin(window.location.origin);
     }
   }, []);
 
   const outboundShareUrl = origin ? `${origin}/call/${generatedSessionId}` : `/call/${generatedSessionId}`;
-  const permanentShareUrl = origin ? `${origin}/c/${ownerHandle}` : `/c/${ownerHandle}`;
+  const permanentShareUrl = origin ? `${origin}/call/${ownerHandle}` : `/call/${ownerHandle}`;
 
   const presets: Record<string, string> = {
     "Available": "“Available for calls. Feel free to connect directly.”",
@@ -54,11 +63,13 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
+    if (!user) return;
+    setOwnerHandle(user.handle || "demo");
     const loadData = async () => {
       try {
         const [profRes, outRes] = await Promise.all([
-          fetch(`${getApiBase()}/api/owner/profile`),
-          fetch(`${getApiBase()}/api/outbound/list`),
+          authFetch("/api/owner/profile"),
+          authFetch("/api/outbound/list"),
         ]);
         if (profRes.ok) {
           const prof = await profRes.json();
@@ -74,7 +85,7 @@ export default function DashboardPage() {
       }
     };
     loadData();
-  }, []);
+  }, [user, authFetch]);
 
   const handleStatusChange = (preset: string) => {
     setActiveStatus(preset);
@@ -103,9 +114,8 @@ export default function DashboardPage() {
   const handleGenerateLink = async () => {
     setCreating(true);
     try {
-      const res = await fetch(`${getApiBase()}/api/outbound/create`, {
+      const res = await authFetch("/api/outbound/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           recipient: recipient.trim() || "Recipient",
           directive: messageDirective.trim() || "Voice message from Sandesh AI",
@@ -116,7 +126,7 @@ export default function DashboardPage() {
       if (res.ok) {
         const data = await res.json();
         setGeneratedSessionId(data.session_id);
-        const listRes = await fetch(`${getApiBase()}/api/outbound/list`);
+        const listRes = await authFetch("/api/outbound/list");
         if (listRes.ok) {
           const listData = await listRes.json();
           setOutboundItems(listData.items || []);

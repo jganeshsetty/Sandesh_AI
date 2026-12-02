@@ -1,12 +1,20 @@
 import "./globals.css";
+import type { Viewport } from "next";
+import { AuthProvider } from "@/context/AuthContext";
 
 export const metadata = {
   title: "Sandesh AI - Voice-First Assistant for India",
   description: "When you can't pick up, let your voice assistant speak. Autonomous triage, Indic multi-language translation, and calendar scheduling.",
   icons: {
-    icon: "/logo.jpg",
-    apple: "/logo.jpg",
+    icon: "/logo.png",
+    apple: "/logo.png",
   },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({
@@ -28,8 +36,8 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="bg-surface font-body-md text-on-surface antialiased min-h-screen flex flex-col justify-between selection:bg-primary-fixed selection:text-on-primary-fixed">
-        {children}
+      <body className="bg-surface font-body-md text-on-surface antialiased min-h-screen flex flex-col justify-between selection:bg-primary-fixed selection:text-on-primary-fixed overflow-x-hidden">
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

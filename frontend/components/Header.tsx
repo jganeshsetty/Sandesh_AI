@@ -3,11 +3,12 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { getApiBase } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
 export default function Header() {
   const pathname = usePathname();
   const isLanding = pathname === "/";
+  const { user, authFetch, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [flow, setFlow] = useState<"option1" | "option2">("option1");
@@ -36,11 +37,11 @@ export default function Header() {
   }, [pathname]);
 
   useEffect(() => {
-    if (isLanding) return;
+    if (isLanding || !user) return;
     let active = true;
     const fetchUnread = async () => {
       try {
-        const res = await fetch(`${getApiBase()}/api/notifications`);
+        const res = await authFetch("/api/notifications");
         if (res.ok && active) {
           const data = await res.json();
           setUnreadCount(data.unread_count || 0);
@@ -55,7 +56,7 @@ export default function Header() {
       active = false;
       clearInterval(interval);
     };
-  }, [pathname, isLanding]);
+  }, [pathname, isLanding, user, authFetch]);
 
   const landingLinks = [
     { href: "#project-info", label: "Project Info" },
@@ -144,7 +145,7 @@ export default function Header() {
         </nav>
 
         {/* Right Actions + Mobile Toggle */}
-        <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {!isLanding ? (
             <>
               <Link
@@ -159,12 +160,16 @@ export default function Header() {
                   </span>
                 )}
               </Link>
-              <Link
-                href="/"
-                className="hidden sm:inline-flex items-center justify-center font-label-sm px-4 py-2 min-h-[40px] rounded-full bg-surface-container-lowest text-on-surface border border-on-surface hover:bg-surface-container-low transition-all"
-              >
-                ← Landing Page
-              </Link>
+              {user && (
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="hidden sm:inline-flex items-center gap-1 font-label-sm font-semibold px-3.5 py-2 min-h-[44px] rounded-full bg-surface-container-lowest text-on-surface border border-on-surface hover:bg-surface-container-low transition-all"
+                >
+                  <span className="material-symbols-outlined text-[16px]">logout</span>
+                  <span>Logout</span>
+                </button>
+              )}
             </>
           ) : (
             <a
@@ -227,6 +232,22 @@ export default function Header() {
                   </Link>
                 );
               })}
+
+          {user && !isLanding && (
+            <div className="pt-2 mt-2 border-t border-[#E6E6E2]">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  logout();
+                }}
+                className="flex items-center justify-between w-full px-4 py-3 min-h-[44px] rounded-2xl bg-surface-container-low text-on-surface font-label-md font-semibold"
+              >
+                <span>Logout ({user.name})</span>
+                <span className="material-symbols-outlined text-[18px]">logout</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </header>

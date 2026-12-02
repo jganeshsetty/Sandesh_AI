@@ -2,9 +2,11 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import { getApiBase } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
 const ALL_LANGUAGES = ["English", "Kannada", "Hindi", "Tamil", "Telugu", "Marathi"];
 
@@ -37,6 +39,8 @@ const STEP_PROMPTS: Record<number, { title: string; voiceQuestion: string; subti
 };
 
 export default function SetupPage() {
+  const router = useRouter();
+  const { user, loading: authLoading, authFetch } = useAuth();
   const [step, setStep] = useState(1);
   const [inputMode, setInputMode] = useState<"voice" | "manual">("voice");
   const [isListening, setIsListening] = useState(false);
@@ -62,14 +66,40 @@ export default function SetupPage() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
+    if (!authLoading && !user) {
+      router.replace("/auth?redirect=/setup&mode=1");
+    }
+  }, [authLoading, user, router]);
+
+  useEffect(() => {
     if (typeof window !== "undefined") {
       setLiveOrigin(window.location.origin);
     }
   }, []);
 
-  const cleanHandle = handle.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "ganesh";
-  const shareableUrl = liveOrigin ? `${liveOrigin}/c/${cleanHandle}` : `/c/${cleanHandle}`;
-  const displayUrl = `sandesh.ai/c/${cleanHandle}`;
+  useEffect(() => {
+    if (!user) return;
+    setName(user.name || "User");
+    setHandle(user.handle || "user");
+    let active = true;
+    authFetch("/api/settings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.busy_status) setContext(data.busy_status);
+        if (Array.isArray(data.languages) && data.languages.length > 0) {
+          setSelectedLanguages(data.languages);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user, authFetch]);
+
+  const cleanHandle = user?.handle || handle.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "user";
+  const shareableUrl = liveOrigin ? `${liveOrigin}/call/${cleanHandle}` : `/call/${cleanHandle}`;
+  const displayUrl = `sandesh.ai/call/${cleanHandle}`;
   const rejectionMessage = `I'm currently ${context.toLowerCase()}. Please speak with my Sandesh AI assistant or book a callback here: ${shareableUrl}`;
 
   // Speak step question when entering a step in voice mode
@@ -296,16 +326,24 @@ export default function SetupPage() {
     } else if (step === 4) {
       setSaving(true);
       try {
-        await fetch(`${getApiBase()}/api/owner/profile`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            handle: cleanHandle,
-            name: name.trim() || "User",
-            context: context.trim() || "Busy right now",
-            languages: selectedLanguages,
+        await Promise.all([
+          authFetch("/api/owner/profile", {
+            method: "POST",
+            body: JSON.stringify({
+              handle: cleanHandle,
+              name: name.trim() || "User",
+              context: context.trim() || "Busy right now",
+              languages: selectedLanguages,
+            }),
           }),
-        });
+          authFetch("/api/settings", {
+            method: "PUT",
+            body: JSON.stringify({
+              busy_status: context.trim() || "Busy right now",
+              languages: selectedLanguages,
+            }),
+          }),
+        ]);
         setSavedSuccess(true);
       } catch {
         setSavedSuccess(true);

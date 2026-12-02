@@ -3,8 +3,13 @@
 import Link from "next/link";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
+import { useAuth } from "@/context/AuthContext";
 
 export default function LandingPage() {
+  const { user } = useAuth();
+  const option1Href = user ? "/setup" : "/auth?redirect=/setup&mode=1";
+  const option2Href = user ? "/dashboard" : "/auth?redirect=/dashboard&mode=2";
+
   return (
     <>
       <Header />
@@ -29,7 +34,7 @@ export default function LandingPage() {
                 </span>
               </div>
 
-              <h1 className="font-display-hero text-[36px] leading-[42px] sm:text-[54px] sm:leading-[62px] md:text-[66px] md:leading-[74px] tracking-tight max-w-4xl mx-auto mb-6 text-balance">
+              <h1 className="font-display-hero text-3xl sm:text-5xl lg:text-[66px] lg:leading-[74px] tracking-tight max-w-4xl mx-auto mb-6 text-balance">
                 <span className="text-secondary font-normal">When you can’t pick up,</span>
                 <br className="hidden sm:inline" />
                 <span className="text-on-surface font-normal"> let your voice assistant speak.</span>
@@ -43,7 +48,7 @@ export default function LandingPage() {
               <div id="enter-options" className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full max-w-4xl mx-auto text-left scroll-mt-24">
                 {/* Option 1 */}
                 <Link
-                  href="/setup"
+                  href={option1Href}
                   className="group rounded-[28px] bg-surface-container-lowest p-6 sm:p-8 border-2 border-on-surface shadow-[4px_4px_0px_#141414] hover:-translate-y-2 hover:shadow-[8px_10px_0px_#141414] active:translate-y-0 active:shadow-[2px_2px_0px_#141414] transition-all duration-200 flex flex-col justify-between"
                 >
                   <div>
@@ -70,7 +75,7 @@ export default function LandingPage() {
 
                 {/* Option 2 */}
                 <Link
-                  href="/dashboard"
+                  href={option2Href}
                   className="group rounded-[28px] bg-inverse-surface text-white p-6 sm:p-8 border-2 border-on-surface shadow-[4px_4px_0px_#ff5a1f] hover:-translate-y-2 hover:shadow-[8px_10px_0px_#ff5a1f] active:translate-y-0 active:shadow-[2px_2px_0px_#ff5a1f] transition-all duration-200 flex flex-col justify-between"
                 >
                   <div>

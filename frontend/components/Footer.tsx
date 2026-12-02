@@ -35,9 +35,9 @@ export default function Footer() {
 
   return (
     <footer className="w-full bg-inverse-surface text-inverse-on-surface border-t-2 border-on-surface py-12 px-4 sm:px-6 md:px-12 mt-16">
-      <div className="max-w-[1240px] mx-auto grid grid-cols-1 md:grid-cols-12 gap-8 pb-10 border-b border-white/15">
+      <div className="max-w-[1240px] mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 pb-10 border-b border-white/15">
         {/* Brand Column */}
-        <div className="md:col-span-5 space-y-4">
+        <div className="sm:col-span-2 lg:col-span-2 space-y-4">
           <div className="flex items-center gap-3">
             <img
               src="/logo.jpg"
@@ -57,7 +57,7 @@ export default function Footer() {
         </div>
 
         {/* Navigation Column */}
-        <div className="md:col-span-4 space-y-3">
+        <div className="space-y-3">
           <p className="font-label-sm uppercase tracking-widest text-primary-fixed font-bold">
             {isLanding ? "Explore Project" : flow === "option2" ? "Call & Schedule" : "Voice Setup"}
           </p>
@@ -90,7 +90,7 @@ export default function Footer() {
         </div>
 
         {/* Languages & Stack Column */}
-        <div className="md:col-span-3 space-y-3">
+        <div className="space-y-3">
           <p className="font-label-sm uppercase tracking-widest text-primary-fixed font-bold">
             Supported Languages
           </p>

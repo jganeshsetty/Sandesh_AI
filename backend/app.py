@@ -1,4 +1,5 @@
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
@@ -18,11 +19,21 @@ except ImportError:
     pass
 
 from db_store import store
+from core.security import get_current_user
+from routers.auth import router as auth_router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    store.seed_demo_data()
+    yield
+
 
 app = FastAPI(
     title="Sandesh AI Backend",
     description="Voice-first AI assistant backend for India",
-    version="1.0.0"
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
 # CORS - allow Vercel frontend and local dev origins
@@ -34,14 +45,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
+
 # In-memory cache of active sessions
 active_sessions: Dict[str, Dict] = {}
+
 
 # Models
 class MintSessionRequest(BaseModel):
     handle: str = Field(..., description="Custom handle for the session URL")
     context: str = Field(..., description="Owner's current context/status")
     languages: List[str] = Field(default=["en", "kn", "hi"], description="Preferred languages")
+
 
 class MintSessionResponse(BaseModel):
     success: bool
@@ -51,9 +66,11 @@ class MintSessionResponse(BaseModel):
     expires_at: str
     error: Optional[str] = None
 
+
 class VoiceCommandRequest(BaseModel):
     command: str = Field(..., description="Spoken owner command")
     session_id: Optional[str] = Field(None, description="Associated session ID")
+
 
 class NLPProcessRequest(BaseModel):
     text: str
@@ -61,17 +78,32 @@ class NLPProcessRequest(BaseModel):
     owner_context: Optional[str] = ""
     language: Optional[str] = ""
 
+
 class OwnerProfileRequest(BaseModel):
     handle: str
     name: str
     context: str
     languages: List[str] = Field(default=["English", "Kannada", "Hindi"])
 
+
+class UserSettingsUpdateRequest(BaseModel):
+    assistant_name: Optional[str] = None
+    greeting: Optional[str] = None
+    busy_status: Optional[str] = None
+    voice_gender: Optional[str] = None
+    language: Optional[str] = None
+    languages: Optional[List[str]] = None
+    rules: Optional[str] = None
+    email: Optional[str] = None
+    password: Optional[str] = None
+
+
 class OutboundCreateRequest(BaseModel):
     recipient: str
     directive: str
     delivery_mode: str = "schedule"  # now, schedule, on_visit
     scheduled_time: Optional[str] = None
+
 
 class SaveHistoryRequest(BaseModel):
     session_id: str
@@ -83,10 +115,21 @@ class SaveHistoryRequest(BaseModel):
     summary: str
     duration: int = 0
 
+
+class PublicCallerCompleteRequest(BaseModel):
+    caller_name: Optional[str] = "Voice Caller"
+    tag: Optional[str] = "General"
+    caller_language: Optional[str] = "en"
+    transcript: List[Dict[str, str]] = Field(default_factory=list)
+    summary: str
+    duration: int = 0
+
+
 class TTSRequest(BaseModel):
     text: str
     language: str = "English"
     gender: str = "female"
+
 
 VOICE_MAP = {
     "English": {"female": "en-IN-NeerjaNeural", "male": "en-IN-PrabhatNeural"},
@@ -103,9 +146,6 @@ VOICE_MAP = {
     "mr": {"female": "mr-IN-AarohiNeural", "male": "mr-IN-ManoharNeural"},
 }
 
-@app.on_event("startup")
-async def startup():
-    store.seed_demo_data()
 
 @app.get("/health")
 async def health_check():
@@ -115,6 +155,75 @@ async def health_check():
         "database": "mongodb" if store.use_mongo else "sqlite",
     }
 
+
+# ---------- Public Unauthenticated Caller Endpoints ----------
+@app.get("/api/public/caller/{handle}")
+async def get_public_caller(handle: str):
+    """
+    Public endpoint for external callers opening /call/[handle].
+    Returns ONLY public host display name, assistant greeting, and voice config.
+    Never exposes private history, emails, or account settings.
+    """
+    cfg = store.get_public_caller_config(handle)
+    if not cfg:
+        raise HTTPException(status_code=404, detail="Assistant link not found.")
+    return cfg
+
+
+@app.post("/api/public/caller/{handle}/complete")
+async def complete_public_caller(handle: str, req: PublicCallerCompleteRequest):
+    """Save completed call log & notification strictly under the host's user_id."""
+    saved = store.save_public_caller_message(
+        handle_or_session=handle,
+        caller_name=req.caller_name or "Voice Caller",
+        tag=req.tag or "General",
+        caller_language=req.caller_language or "en",
+        transcript=req.transcript,
+        summary=req.summary,
+        duration=req.duration,
+    )
+    if not saved:
+        raise HTTPException(status_code=404, detail="Host not found for this call link.")
+    return {"success": True, "handle": handle}
+
+
+# ---------- Protected Workspace Settings Endpoints ----------
+@app.get("/api/settings")
+async def get_user_settings(current_user: Dict[str, Any] = Depends(get_current_user)):
+    settings = store.get_settings(current_user["id"]) or {}
+    return {
+        **settings,
+        "call_url": f"/call/{current_user['handle']}",
+        "is_demo": current_user.get("is_demo", False),
+    }
+
+
+@app.put("/api/settings")
+async def update_user_settings(
+    req: UserSettingsUpdateRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    if current_user.get("is_demo") and (req.email or req.password):
+        raise HTTPException(
+            status_code=403,
+            detail="Email and password cannot be changed on the shared demo account.",
+        )
+
+    existing = store.get_settings(current_user["id"]) or {}
+    updated = store.upsert_settings(
+        user_id=current_user["id"],
+        handle=current_user["handle"],
+        assistant_name=req.assistant_name or existing.get("assistant_name", f"{current_user['name']}'s Assistant"),
+        greeting=req.greeting or existing.get("greeting", f"Namaste! {current_user['name']} is currently busy."),
+        busy_status=req.busy_status or existing.get("busy_status", "Busy right now"),
+        voice_gender=req.voice_gender or existing.get("voice_gender", "female"),
+        language=req.language or existing.get("language", "English"),
+        languages=req.languages or existing.get("languages", ["English", "Kannada", "Hindi"]),
+        rules=req.rules if req.rules is not None else existing.get("rules", ""),
+    )
+    return {"success": True, "settings": updated, "call_url": f"/call/{current_user['handle']}"}
+
+
 @app.post("/api/sessions/mint", response_model=MintSessionResponse)
 async def mint_session(request: MintSessionRequest):
     try:
@@ -123,7 +232,10 @@ async def mint_session(request: MintSessionRequest):
         out_token = f"out_{uuid.uuid4().hex[:8]}"
         expires_at = (datetime.utcnow() + timedelta(minutes=15)).isoformat()
 
-        store.save_session(session_id, in_token, out_token, request.handle, expires_at)
+        host = store.get_user_by_handle(request.handle)
+        host_uid = host["id"] if host else ""
+
+        store.save_session(session_id, in_token, out_token, request.handle, expires_at, user_id=host_uid)
 
         active_sessions[session_id] = {
             "in_token": in_token,
@@ -146,6 +258,7 @@ async def mint_session(request: MintSessionRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.get("/api/sessions/{session_id}")
 async def get_session(session_id: str):
     sess = store.get_session(session_id)
@@ -156,6 +269,7 @@ async def get_session(session_id: str):
         return {"session_id": session_id, "owner_handle": s["handle"], **s}
     raise HTTPException(status_code=404, detail="Session not found")
 
+
 @app.post("/api/sessions/{session_id}/end")
 async def end_session(session_id: str):
     store.update_session_status(session_id, "ended")
@@ -163,8 +277,12 @@ async def end_session(session_id: str):
         del active_sessions[session_id]
     return {"status": "ended", "session_id": session_id}
 
+
 @app.post("/api/owner/voice-command")
-async def voice_command(request: VoiceCommandRequest):
+async def voice_command(
+    request: VoiceCommandRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     command = request.command.lower()
     session_id = request.session_id
     structured: Dict[str, Any] = {
@@ -178,11 +296,11 @@ async def voice_command(request: VoiceCommandRequest):
     if "available" in command or "free" in command:
         structured["status"] = "available"
         if session_id:
-            store.update_session_status(session_id, "available")
+            store.update_session_status(session_id, "available", user_id=current_user["id"])
     elif "in class" in command or "meeting" in command or "busy" in command:
         structured["status"] = "busy"
         if session_id:
-            store.update_session_status(session_id, "busy")
+            store.update_session_status(session_id, "busy", user_id=current_user["id"])
     elif "till" in command or "until" in command:
         time_match = re.search(r"till ([\d:apm\s]+)|until ([\d:apm\s]+)", command)
         if time_match:
@@ -198,6 +316,7 @@ async def voice_command(request: VoiceCommandRequest):
         structured["context"] = command
 
     return {"success": True, "structured": structured, "original": command}
+
 
 @app.websocket("/ws/call/{session_id}")
 async def websocket_call(websocket: WebSocket, session_id: str):
@@ -231,6 +350,7 @@ async def websocket_call(websocket: WebSocket, session_id: str):
     except Exception as e:
         print(f"WebSocket error: {e}")
 
+
 async def process_text(text: str, session_id: str) -> str:
     try:
         from engine_pkg.nlp.engine import process_with_nlp
@@ -238,6 +358,7 @@ async def process_text(text: str, session_id: str) -> str:
     except Exception as e:
         print(f"NLP engine invocation error: {e}, using fallback.")
         return fallback_nlp_processing(text)
+
 
 def fallback_nlp_processing(text: str) -> str:
     text_lower = text.lower()
@@ -252,6 +373,7 @@ def fallback_nlp_processing(text: str) -> str:
     if any(word in text_lower for word in ["spam", "ignore", "not interested"]):
         return "Thanks for reaching out. I'll make sure this is marked appropriately."
     return "Thank you for your message. I'll review and get back to you."
+
 
 @app.post("/api/stt/transcribe")
 async def transcribe_audio(
@@ -272,7 +394,6 @@ async def transcribe_audio(
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     hf_token = os.getenv("HF_TOKEN", "").strip()
 
-    # 1. Primary: Groq Whisper Large v3 Turbo
     if groq_key:
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
@@ -297,7 +418,6 @@ async def transcribe_audio(
         except Exception as e:
             print(f"Groq STT error: {e}")
 
-    # 2. Secondary: Hugging Face Inference API
     if hf_token:
         hf_urls = [
             "https://router.huggingface.co/hf-inference/models/openai/whisper-large-v3-turbo",
@@ -364,10 +484,6 @@ async def generate_wispr_llm_response(
     language: str,
     fallback_reply: str,
 ) -> Dict[str, Any]:
-    """
-    Single structured JSON LLM call (Groq llama-3.3-70b-versatile primary, HF Qwen2.5-7B-Instruct fallback)
-    producing cleaned_transcript, caller_reply, and 2 summary_bullets.
-    """
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     hf_token = os.getenv("HF_TOKEN", "").strip()
 
@@ -390,7 +506,6 @@ async def generate_wispr_llm_response(
         "language": language or "English",
     })
 
-    # 1. Primary: Groq llama-3.3-70b-versatile
     if groq_key:
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
@@ -423,7 +538,6 @@ async def generate_wispr_llm_response(
         except Exception as e:
             print(f"Groq LLM error: {e}")
 
-    # 2. Secondary: Hugging Face Router (Qwen/Qwen2.5-7B-Instruct)
     if hf_token:
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
@@ -455,7 +569,6 @@ async def generate_wispr_llm_response(
         except Exception as e:
             print(f"HF LLM error: {e}")
 
-    # 3. Deterministic Local Fallback
     cleaned_local = _clean_filler_fallback(raw_transcript)
     return {
         "cleaned_transcript": cleaned_local,
@@ -470,14 +583,11 @@ async def generate_wispr_llm_response(
 
 @app.post("/api/nlp/process")
 async def nlp_process_endpoint(req: NLPProcessRequest):
-    # Resolve owner context if not provided
     owner_context = (req.owner_context or "").strip()
-    if not owner_context:
+    if not owner_context and req.session_id:
         try:
-            sess = store.get_session(req.session_id or "") if req.session_id else None
-            handle = sess.get("owner_handle", "ganesh") if sess else "ganesh"
-            prof = store.get_owner_profile(handle)
-            owner_context = prof.get("context", "Busy right now")
+            host_info = store.get_host_context_for_handle_or_session(req.session_id)
+            owner_context = host_info.get("busy_status", "Busy right now")
         except Exception:
             owner_context = "Busy right now"
 
@@ -522,41 +632,54 @@ async def nlp_process_endpoint(req: NLPProcessRequest):
         "session_id": req.session_id,
     }
 
-@app.post("/api/owner/profile")
-async def save_owner_profile(req: OwnerProfileRequest):
-    return store.save_owner_profile(req.handle, req.name, req.context, req.languages)
 
-@app.get("/api/owner/profile/{handle}")
-async def get_owner_profile(handle: str):
-    return store.get_owner_profile(handle)
+# ---------- Protected Multi-Tenant Owner / Dashboard / History / Notification Endpoints ----------
+@app.post("/api/owner/profile")
+async def save_owner_profile(
+    req: OwnerProfileRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    return store.save_owner_profile(current_user["id"], req.handle, req.name, req.context, req.languages)
+
 
 @app.get("/api/owner/profile")
-async def get_latest_owner_profile():
-    return store.get_owner_profile("ganesh")
+async def get_latest_owner_profile(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return store.get_owner_profile(current_user["id"])
+
 
 @app.post("/api/outbound/create")
-async def create_outbound_call(req: OutboundCreateRequest):
+async def create_outbound_call(
+    req: OutboundCreateRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     session_id = f"out-{uuid.uuid4().hex[:6]}"
     sched = req.scheduled_time or "Immediate"
-    item = store.create_outbound_call(session_id, req.recipient, req.directive, req.delivery_mode, sched)
+    item = store.create_outbound_call(current_user["id"], session_id, req.recipient, req.directive, req.delivery_mode, sched)
     expires_at = (datetime.utcnow() + timedelta(hours=24)).isoformat()
     store.save_session(
         session_id,
         f"in_{uuid.uuid4().hex[:8]}",
         session_id,
-        "ganesh",
+        current_user["handle"],
         expires_at,
+        user_id=current_user["id"],
         call_data={"recipient": req.recipient, "directive": req.directive, "delivery_mode": req.delivery_mode, "scheduled_time": sched},
     )
     return {"success": True, **item}
 
+
 @app.get("/api/outbound/list")
-async def list_outbound_calls():
-    return {"items": store.list_outbound_calls()}
+async def list_outbound_calls(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return {"items": store.list_outbound_calls(current_user["id"])}
+
 
 @app.post("/api/history/save")
-async def save_full_call_history(req: SaveHistoryRequest):
+async def save_full_call_history(
+    req: SaveHistoryRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     store.save_call_history_and_notify(
+        current_user["id"],
         req.session_id,
         req.caller_name or "Caller",
         req.call_type or "inbound",
@@ -568,23 +691,31 @@ async def save_full_call_history(req: SaveHistoryRequest):
     )
     return {"success": True, "session_id": req.session_id}
 
+
 @app.get("/api/history")
-async def get_call_history():
-    return {"items": store.get_call_history()}
+async def get_call_history(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return {"items": store.get_call_history(current_user["id"])}
+
 
 @app.get("/api/notifications")
-async def get_notifications():
-    return store.get_notifications()
+async def get_notifications(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return store.get_notifications(current_user["id"])
+
 
 @app.post("/api/notifications/{notif_id}/read")
-async def mark_notification_read(notif_id: int):
-    store.mark_notification_read(notif_id)
+async def mark_notification_read(
+    notif_id: int,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    store.mark_notification_read(current_user["id"], notif_id)
     return {"success": True}
 
+
 @app.post("/api/notifications/read-all")
-async def mark_all_notifications_read():
-    store.mark_all_notifications_read()
+async def mark_all_notifications_read(current_user: Dict[str, Any] = Depends(get_current_user)):
+    store.mark_all_notifications_read(current_user["id"])
     return {"success": True}
+
 
 @app.get("/api/calendar/ics/{session_id}")
 async def get_calendar_ics(session_id: str):
@@ -600,10 +731,11 @@ DTSTART:{datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')}
 DTEND:{(datetime.utcnow() + timedelta(hours=1)).strftime('%Y%m%dT%H%M%SZ')}
 SUMMARY:{session.get('context', 'Sandesh AI Call')}
 DESCRIPTION:Voice call session - {session.get('in_token', 'unknown token')}
-LOCATION:sandesh.ai/c/{session.get('owner_handle', 'guest')}
+LOCATION:sandesh.ai/call/{session.get('owner_handle', 'guest')}
 END:VEVENT
 END:VCALENDAR"""
     return HTMLResponse(content=ics_content, media_type="text/calendar")
+
 
 @app.get("/api/calendar/gslink/{session_id}")
 async def google_calendar_link(session_id: str):
@@ -615,6 +747,7 @@ async def google_calendar_link(session_id: str):
         "details": f"Voice call session - {session.get('in_token', 'unknown token')}",
     }
     return {"google_calendar_url": f"{base_url}?{urllib.parse.urlencode(params)}"}
+
 
 @app.post("/api/tts")
 async def synthesize_tts(req: TTSRequest):
@@ -638,13 +771,15 @@ async def synthesize_tts(req: TTSRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"TTS error: {e}")
 
+
 @app.get("/")
 async def root():
     return {
         "message": "Sandesh AI Backend API",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "database": "mongodb" if store.use_mongo else "sqlite",
     }
+
 
 if __name__ == "__main__":
     import uvicorn

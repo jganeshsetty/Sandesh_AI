@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
-import { getApiBase } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
 interface NotificationItem {
   id: number;
@@ -28,22 +29,24 @@ const TAG_STYLES: Record<string, string> = {
 };
 
 export default function NotificationsPage() {
+  const router = useRouter();
+  const { user, loading: authLoading, authFetch } = useAuth();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [permission, setPermission] = useState<NotificationPermission>("default");
   const [loading, setLoading] = useState(true);
   const [selectedTag, setSelectedTag] = useState("All");
 
   useEffect(() => {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setPermission(Notification.permission);
+    if (!authLoading && !user) {
+      router.replace("/auth?redirect=/notifications");
     }
-    fetchNotifications();
-  }, []);
+  }, [authLoading, user, router]);
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
+    if (!user) return;
     setLoading(true);
     try {
-      const res = await fetch(`${getApiBase()}/api/notifications`);
+      const res = await authFetch("/api/notifications");
       if (res.ok) {
         const data = await res.json();
         setItems(data.items || []);
@@ -53,7 +56,16 @@ export default function NotificationsPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user, authFetch]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setPermission(Notification.permission);
+    }
+    if (user) {
+      fetchNotifications();
+    }
+  }, [user, fetchNotifications]);
 
   const requestBrowserPermission = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) {
@@ -85,14 +97,14 @@ export default function NotificationsPage() {
 
   const markAsRead = async (id: number) => {
     try {
-      await fetch(`${getApiBase()}/api/notifications/${id}/read`, { method: "POST" });
+      await authFetch(`/api/notifications/${id}/read`, { method: "POST" });
       setItems((prev) => prev.map((item) => (item.id === id ? { ...item, is_read: 1 } : item)));
     } catch {}
   };
 
   const markAllRead = async () => {
     try {
-      await fetch(`${getApiBase()}/api/notifications/read-all`, { method: "POST" });
+      await authFetch("/api/notifications/read-all", { method: "POST" });
       setItems((prev) => prev.map((item) => ({ ...item, is_read: 1 })));
     } catch {}
   };

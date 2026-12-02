@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
-import { getApiBase } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
 interface TranscriptTurn {
   sender: string;
@@ -34,6 +35,8 @@ const TAG_COLORS: Record<string, string> = {
 };
 
 export default function CallHistoryPage() {
+  const router = useRouter();
+  const { user, loading: authLoading, authFetch } = useAuth();
   const [items, setItems] = useState<CallHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [typeFilter, setTypeFilter] = useState<"all" | "inbound" | "outbound">("all");
@@ -41,10 +44,17 @@ export default function CallHistoryPage() {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
+    if (!authLoading && !user) {
+      router.replace("/auth?redirect=/call-history");
+    }
+  }, [authLoading, user, router]);
+
+  useEffect(() => {
+    if (!user) return;
     const fetchHistory = async () => {
       setLoading(true);
       try {
-        const res = await fetch(`${getApiBase()}/api/history`);
+        const res = await authFetch("/api/history");
         if (res.ok) {
           const data = await res.json();
           setItems(data.items || []);
@@ -56,7 +66,7 @@ export default function CallHistoryPage() {
       }
     };
     fetchHistory();
-  }, []);
+  }, [user, authFetch]);
 
   const toggleTranscript = (id: number) => {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
